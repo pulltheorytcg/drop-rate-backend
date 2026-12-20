@@ -176,7 +176,21 @@ def _measured(publication, released, guides, unpriced_finishes, football=None):
             'without_value': without, 'none_by_reason': reasons}
 
 
-def catalogue_context(rows, publications, *, r2_enabled, guides=None, unpriced_finishes=None, football=None):
+def football_hidden_summary(hides):
+    """{'lines', 'rows', 'by_category'} of active football line hides (rows as counted at hide time)."""
+    summary = {'lines': 0, 'rows': 0, 'by_category': {}, 'basis': 'HIDDEN_NON_UK_PRODUCT_OUT_OF_SCOPE'}
+    for hide in hides:
+        rows = int(hide.get('rows_at_hide') or 0)
+        summary['lines'] += 1
+        summary['rows'] += rows
+        category = summary['by_category'].setdefault(str(hide.get('category')), {'lines': 0, 'rows': 0})
+        category['lines'] += 1
+        category['rows'] += rows
+    return summary
+
+
+def catalogue_context(rows, publications, *, r2_enabled, guides=None, unpriced_finishes=None, football=None,
+                      football_hidden=None):
     legacy = [dict(row) for row in rows if row['kind'] == 'CARD'
               and row['status'] != 'NOT_APPLICABLE_DIGITAL']
     legacy_total = sum(row['products'] for row in legacy)
@@ -215,6 +229,10 @@ def catalogue_context(rows, publications, *, r2_enabled, guides=None, unpriced_f
                              'LORCAST' if system == 'DISNEY_LORCANA'
                              and publication['provider'] == 'lorcast' else 'NONE'),
             **_measured(publication, released, guides, unpriced_finishes, football),
+            # Football lines hidden as non-UK product (football_line_hides, 20 Dec 2026): out of
+            # scope, shown apart, never counted as rows without a price or picture.
+            **({'out_of_scope_hidden': football_hidden}
+               if football_hidden is not None and publication['provider'] == 'sportscardchecklist' else {}),
         })
     tcg_total = sum(row['stored_references'] for row in imported if row['category'] == 'TCG')
     artwork_known = all('artwork_urls' in row for row in legacy)
@@ -293,8 +311,18 @@ async def read_catalogue_context(connection, rows):
         except Exception as exc:  # optional block: the football line stays as before
             log.warning('CATALOGUE_COVERAGE_FOOTBALL_COUNT_UNAVAILABLE type=%s', type(exc).__name__)
             football = None
+    hidden = None
+    from . import football_line_hides
+    if football_line_hides.enabled() and any(row['provider'] == 'sportscardchecklist' for row in publications):
+        try:
+            async with connection.transaction():
+                active = await football_line_hides.active(connection)
+            hidden = football_hidden_summary(active.values())
+        except Exception as exc:  # optional block: the football line stays as before
+            log.warning('CATALOGUE_COVERAGE_FOOTBALL_HIDES_UNAVAILABLE type=%s', type(exc).__name__)
     catalogue = catalogue_context(rows, publications, r2_enabled=r2_first_service.enabled(),
-                                  guides=guides, unpriced_finishes=finishes, football=football)
+                                  guides=guides, unpriced_finishes=finishes, football=football,
+                                  football_hidden=hidden)
     if pictures_enabled() and r2_first_service.enabled():
         # Additive: picture coverage of the storage-file catalogues (19 Dec 2026).
         try:

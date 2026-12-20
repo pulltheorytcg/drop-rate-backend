@@ -207,12 +207,63 @@ def price_printings(observations: Iterable[Mapping[str, Any]], *, now: datetime)
     return stored, report
 
 
+def remap_observations(rows: Iterable[Mapping[str, Any]], *, absorbed: Mapping[int, Mapping[str, Any]],
+                       hidden: Iterable[tuple[str, str]] = ()) -> tuple[list[dict], dict]:
+    """Read-time view of stored observations (20 Dec 2026). Nothing stored is rewritten.
+
+    * A listing of a line hidden as non-UK product does not count (football_line_hides).
+    * A listing matched before parallel linking to a checklist card that is now a parallel or a
+      duplicate page (football_parallel_links.absorbed_cards) counts for the card and printing it
+      now is: the parent card + that parallel and print run (a duplicate page: the surviving card,
+      same printing). A listing already naming a parallel on such a card is left out (unclear).
+    """
+    hidden = set(hidden)
+    kept, counts = [], Counter()
+    for row in rows:
+        if (row.get("season"), row.get("line_slug")) in hidden:
+            counts["HIDDEN_LINE"] += 1
+            continue
+        target = absorbed.get(row.get("checklist_id")) if type(row.get("checklist_id")) is int else None
+        if target is None:
+            kept.append(dict(row))
+            continue
+        if target.get("parallel") is not None and row.get("parallel") is not None:
+            counts["ABSORBED_PARALLEL_UNCLEAR"] += 1
+            continue
+        new = dict(row)
+        new["checklist_id"] = int(target["checklist_id"])
+        new["provider_card_id"] = f"{PROVIDER}:{int(target['checklist_id'])}"
+        if target.get("parallel") is not None:
+            new["parallel"], new["print_run"] = target["parallel"], target.get("print_run")
+        counts["REMAPPED_" + str(target.get("kind") or "LINK")] += 1
+        kept.append(new)
+    return kept, dict(sorted(counts.items()))
+
+
+async def _read_time_rules(pool, actor) -> tuple[dict, set]:
+    """(absorbed cards, hidden lines) while their switches are on; ({}, set()) otherwise."""
+    from . import football_line_hides as hides
+    from .football_checklist import PgStageStore, parallel_linking_enabled, publishable_lines
+    linking, hiding = parallel_linking_enabled(), hides.enabled()
+    if not linking and not hiding:
+        return {}, set()
+    stage = PgStageStore(pool, actor)
+    hidden = set(await stage.hidden_lines()) if hiding else set()
+    absorbed: dict = {}
+    if linking:
+        from .football_parallel_links import absorbed_cards
+        state = await stage.seasons_state()
+        published = [season for season, known in state.items() if known.get("status") == "PUBLISHED"]
+        absorbed = absorbed_cards(publishable_lines(await stage.staged_lines(published)))
+    return absorbed, hidden
+
+
 # --- the job --------------------------------------------------------------------------------------
 
 READY_SQL = ("select to_regclass('tcg.football_listing_prices') is not null "
              "and to_regprocedure('tcg.record_football_listing_prices(uuid,jsonb)') is not null")
 OBSERVATIONS_SQL = """select provider_card_id,checklist_id,parallel,print_run,grade_company,grade,item_id,seller_hash,
- title,condition,price_gbp_minor,shipping_gbp_minor,observed_at
+ title,condition,price_gbp_minor,shipping_gbp_minor,observed_at,season,line_slug
  from tcg.football_listing_observations
  where observed_at>$1 and observed_at<=$2 and grade_company is null
  order by provider_card_id,observed_at,item_id limit $3"""
@@ -267,6 +318,9 @@ async def _run(pool, actor: UUID, *, now: datetime, batch: int) -> dict:
         if len(rows) > MAX_OBSERVATIONS:
             raise RuntimeError("TOO_MANY_OBSERVATIONS")
         report["observations_read"] = len(rows)
+        absorbed, hidden = await _read_time_rules(pool, actor)
+        if absorbed or hidden:
+            rows, report["read_time_mapping"] = remap_observations(rows, absorbed=absorbed, hidden=hidden)
         stored, summary = price_printings(rows, now=now)
         report.update(summary)
         for start in range(0, len(stored), batch):

@@ -61,6 +61,11 @@ SELLER_BODIES = {
     "POST /api/v1/stripe/payouts/{payout_id}/approve": {"version": 1},
     "POST /api/v1/stripe/payouts/{payout_id}/reject": {"version": 1, "reason": "route access test"},
 }
+# INTERNAL routes whose query values must pass a check (a confirm word, a short season) before the staff check.
+SELLER_QUERIES = {
+    "POST /api/v1/founder/football-checklist/line-hides/apply": {"confirm": "HIDE-NON-UK-FOOTBALL"},
+    "POST /api/v1/founder/football-checklist/line-hides/restore": {"season": "2025-26", "line_slug": "route-access-test"},
+}
 # Path parameters that are not ids.
 PATH_SAMPLES = {"test_set": "v1"}
 # INTERNAL routes whose own switch answers 404 before the staff check while it is off (the default). The staff
@@ -181,6 +186,7 @@ def _call_as_seller(app, key: str, route: APIRoute):
         dependant = stack.pop()
         query.update({param.alias: SAMPLE_ID for param in dependant.query_params if param.required})
         stack.extend(dependant.dependencies)
+    query.update(SELLER_QUERIES.get(key, {}))
     client = TestClient(app, raise_server_exceptions=False)      # no "with": the lifespan never starts
     body = None if method in {"GET", "HEAD", "OPTIONS", "DELETE"} else SELLER_BODIES.get(key, {})
     return client.request(method, path, params=query, json=body, headers={"Authorization": "Bearer test"})
