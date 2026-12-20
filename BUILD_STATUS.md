@@ -13,6 +13,7 @@
 - **Unchanged:** every scan answer, score, decision and auto-accept rule; what is stored.
 - **Tests:** `tests/ui/scan-no-forced-details.cjs` (a far-scoring version of the number is a tile; another number is not). `tests/ui` passes locally.
 - **Not done:** telling versions apart by our own picture match (R7c, still in shadow: 17 of 188); `GAME_UNCERTAIN` silences; stamp and language checks in our own reader.
+
 ## 20 December 2026 — Pictures: missing Pokémon pictures matched, blurry CardTrader thumbnails replaced (two switches, off until released)
 
 - **Owner (20 Dec):** find the missing pictures; pictures look pixelated.
