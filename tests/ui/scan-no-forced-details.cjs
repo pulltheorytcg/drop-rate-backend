@@ -127,17 +127,17 @@ const scan = (candidates, run = {}) => ({run: {id: 'run-1', decision: 'NEEDS_REV
     f.scanner.showReview();
     assert.equal(f.scanner.dialog.querySelector('[data-quick-add]'), null, 'no blind Add between versions');
     const choices = [...f.scanner.dialog.querySelectorAll('[data-quick-choice]')];
-    assert.deepEqual(choices.map(choice => choice.querySelector('.dr-scan-version-label').textContent), ['Parallel', 'Reprint', 'Foil'],
-      'same number, within the score band; the far version and the other number are left out');
-    assert.equal(choices.filter(choice => choice.querySelector('.dr-scan-version-thumb')).length, 3);
+    assert.deepEqual(choices.map(choice => choice.querySelector('.dr-scan-version-label').textContent), ['Parallel', 'Reprint', 'Foil', 'Promo'],
+      'every version of the number, however it scored (20 Dec 2026); the other number is left out');
+    assert.equal(choices.filter(choice => choice.querySelector('.dr-scan-version-thumb')).length, 4);
     assert.equal(f.saves().length, 0, 'nothing is added until the seller taps');
     choices[1].click(); await settle();
     const linked = f.calls.filter(call => call.url.endsWith('/references/select')).map(call => JSON.parse(call.body).provider_id);
     assert.deepEqual(linked, ['OP06-007_r1'], 'the tapped library version is linked, never another');
     assert.equal(f.saves()[0].selected_catalogue_id, 'linked-printing');
     const counted = f.calls.filter(call => call.url.endsWith('/version-choice')).map(call => JSON.parse(call.body));
-    assert.deepEqual(counted[0], {shown: 3, picked: null, label: null}, 'the row is counted when shown');
-    assert.deepEqual(counted.at(-1), {shown: 3, picked: 2, label: 'Reprint'}, 'and the pick, by position and label');
+    assert.deepEqual(counted[0], {shown: 4, picked: null, label: null}, 'the row is counted when shown');
+    assert.deepEqual(counted.at(-1), {shown: 4, picked: 2, label: 'Reprint'}, 'and the pick, by position and label');
     f.finish(); checks++;
   }
   // Test 6 Dec (21:17): the "Is this your card?" sheet asks the same question and counts it too.
