@@ -1,3 +1,11 @@
+## 20 December 2026 — Comics and manga look-ups count eBay's own day, cards first
+
+- **Live before this entry:** PR #1671 merged (`750f1773`), deploy healthy 03:24 UTC; the shown-price sweep ran at 03:27 UTC after boot (76,191 rows, 47,502 with a figure, the same count as 19 Dec 19:20).
+- **Why:** the book job spent its 500 calls twice inside one eBay window (18:54 and 00:06 UTC) because the ledger counts per UTC day and eBay resets at 08:00 UTC; the card collector stopped on `BROWSE_QUOTA_HEADROOM` from 00:15.
+- **Change (`ebay_window.py` new and shared with football, `book_asking.py`, `book_ebay_context.py`):** each pass reads eBay's allowance (no call if unreadable), counts book calls reset to reset, never takes the remainder below max(500, 4,500 × share of window left), paces the share (at most 35 calls a pass, about 21 an hour), and after a 429 waits for Retry-After or eBay's reset; the wait is stored as a receipt row on `tcg.reference_asking_runs` so it survives a restart. Founder `/run` and `/us-run` obey the same window, floor and wait. No cap raised, no rule changed, no migration.
+- **Tests:** `tests/test_book_ebay_window_and_backoff.py` (27), book and football files, full suite.
+- **Not done:** `BOOK_LISTING_CONTEXT_V1`, `GRADED_ASKING_V1` and `FIGURE_MARKET_V1` still count the UTC day; 24 figure calls at 19:00 UTC on 19 Dec are from the owner-approved first run. Reading eBay's allowance every pass adds about 240 analytics calls a day, unmeasured against eBay's limits.
+
 ## 20 December 2026 — Overnight fixes: shown-price sweep schedule, comics eBay US turn, football and eBay's real day, missing pictures answered as 404
 
 - **Why:** read-only check at 02:45 UTC found (1) `tcg.catalogue_shown_prices` swept once only (19 Dec 19:17), (2) the football sweep stopped twice by eBay 429 and the checklist crawl blocked again, (3) zero eBay US rows in `tcg.book_asking_prices` (204 `NO_EXACT_LISTINGS`, 35 priced), (4) seven 502s on `/api/v1/catalogue-browser/reference-image` at 21:05 UTC.
