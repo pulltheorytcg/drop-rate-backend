@@ -139,6 +139,30 @@ Exact look-up of a hidden line's card by `sportscardchecklist:<id>` from staging
 * `POST /api/v1/founder/football-checklist/line-hides/apply?confirm=HIDE-NON-UK-FOOTBALL` — writes
   hide rows for the included lines (idempotent). `POST .../line-hides/restore?season=&line_slug=`.
 
+## Job-side path (no login needed)
+
+* `TCG_FOOTBALL_CHECKLIST_DRY_RUN_LOG_ENABLED` (default off): the hourly checklist job logs the
+  parallel-linking and line-hides dry runs once per process (again only when staged data or active
+  hides change), reading only: one `FOOTBALL_CHECKLIST_DRY_RUN_TOTALS {json}` line, one
+  `FOOTBALL_CHECKLIST_DRY_RUN_LINE` line per line whose rows change, about 40
+  `FOOTBALL_CHECKLIST_DRY_RUN_LINK` lines (deterministic sample: page -> parent, parallel name,
+  cards moved, cards kept as rows), one `FOOTBALL_CHECKLIST_DRY_RUN_HIDE` line per matched line
+  (`decision=HIDE` or `LISTED_ONLY`). Each line at most 900 characters, product data only. A failure
+  logs `FOOTBALL_CHECKLIST_DRY_RUN_FAILED type=...`.
+* `TCG_FOOTBALL_CHECKLIST_LINE_HIDES_APPLY_ENABLED` (default off; needs the migration): the same job
+  writes exactly the `HIDE` lines through `tcg_private.football_line_hide_put` as the maintenance
+  actor, idempotently, before its publish step, and logs
+  `FOOTBALL_LINE_HIDES_APPLIED lines= rows= already= refused=`. Migration missing:
+  `FOOTBALL_LINE_HIDES_APPLY_SKIPPED reason=MIGRATION_MISSING`; actor not a platform admin:
+  `FOOTBALL_LINE_HIDES_APPLY_FAILED reason=NOT_PLATFORM_ADMIN` (nothing written). All of these, and one
+  `FOOTBALL_CHECKLIST_PUBLISHED {generation, record_count, lines_links_recorded, lines_hidden, ...}` line per
+  publication, are logged at WARNING or ERROR (production shows WARNING and above). Checked read-only
+  20 Dec: the maintenance actor (the `actor_user_id` of `tcg.football_price_runs`, the same actor as
+  the sweep) satisfies every condition of `tcg.is_platform_admin()`; no grant change is needed.
+* With `TCG_FOOTBALL_CHECKLIST_LINE_HIDES_ENABLED` on, adding or restoring a hide row changes the
+  `;hides=<digest>` marker, so the next hourly pass republishes (tested), including the pass in
+  which the job itself applied the hides.
+
 ## Order for the lead
 
 1. Merge; deploy (all switches off: nothing changes).

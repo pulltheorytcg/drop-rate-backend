@@ -537,3 +537,145 @@ def test_recording_links_failing_after_publish_keeps_the_new_generation_and_says
     result = publish(Failing({"2024-25": [ucc_line()]}))
     assert result["status"] == "PUBLISHED" and publishing["published"] == 1
     assert result["lines_links_recorded"] == 0 and "database busy" in result["links_record_error"]
+
+
+# --------------------------------------------------------------------------- job-side dry run and hides (lead has no login)
+
+def _mls():
+    return line([subset(80, "Base", colour_cards(80), product="Topps Chrome MLS")], slug="topps-chrome-mls")
+
+
+def test_dry_run_log_is_off_by_default_and_writes_nothing_when_on(monkeypatch, caplog):
+    import logging
+    monkeypatch.delenv(fc.DRY_RUN_LOG_FLAG, raising=False)
+    store = ReadOnly({"2024-25": [ucc_line(), _mls()]})
+    assert asyncio.run(fc.log_dry_run_job(None, ACTOR, store)) == {"status": "DISABLED"}
+    monkeypatch.setenv(fc.DRY_RUN_LOG_FLAG, "true")
+    fc._DRY_RUN_SEEN["digest"] = None
+    with caplog.at_level(logging.WARNING, logger=fc.log.name):
+        result = asyncio.run(fc.log_dry_run_job(None, ACTOR, store))
+    assert result["status"] == "LOGGED" and result["lines_changed"] == 1
+    lines = [r.getMessage() for r in caplog.records]
+    totals = [m for m in lines if m.startswith("FOOTBALL_CHECKLIST_DRY_RUN_TOTALS ")]
+    assert len(totals) == 1
+    data = json.loads(totals[0].split(" ", 1)[1])
+    assert (data["rows_before"], data["rows_after"], data["pages_linked"], data["duplicate_pages"]) == (28, 16, 2, 1)
+    assert data["hides_planned"]["by_category"]["MLS"] == "1/5"
+    assert [m for m in lines if m.startswith("FOOTBALL_CHECKLIST_DRY_RUN_LINE ")][0].startswith(
+        "FOOTBALL_CHECKLIST_DRY_RUN_LINE season=2024-25 slug=topps-chrome-uefa-club-competitions")
+    links_logged = [m for m in lines if m.startswith("FOOTBALL_CHECKLIST_DRY_RUN_LINK ")]
+    assert len(links_logged) == 3 and any('page="Refractor Red" -> parent="Base"' in m for m in links_logged)
+    assert all(len(m) <= fc.LOG_LINE_LIMIT for m in lines)
+    # unchanged staged data: not logged again in this process
+    assert asyncio.run(fc.log_dry_run_job(None, ACTOR, store)) == {"status": "UNCHANGED"}
+
+
+def test_dry_run_log_failure_is_logged_and_changes_nothing(monkeypatch, caplog):
+    import logging
+    monkeypatch.setenv(fc.DRY_RUN_LOG_FLAG, "true")
+
+    class Broken(ReadOnly):
+        async def staged_lines(self, seasons):
+            raise RuntimeError("database gone")
+    with caplog.at_level(logging.ERROR, logger=fc.log.name):
+        result = asyncio.run(fc.log_dry_run_job(None, ACTOR, Broken({"2024-25": [ucc_line()]}), force=True))
+    assert result == {"status": "FAILED", "error_class": "RuntimeError"}
+    assert any(r.getMessage() == "FOOTBALL_CHECKLIST_DRY_RUN_FAILED type=RuntimeError" for r in caplog.records)
+
+
+class JobHideConn(HideConn):
+    def __init__(self, *, ready=True, admin=True, **kw):
+        super().__init__(**kw)
+        self.ready, self.admin = ready, admin
+
+    async def fetchval(self, sql, *args):
+        if sql == hides.READY_SQL:
+            return self.ready
+        if sql == hides.PUT_SQL and not self.admin:
+            error = RuntimeError("Platform admin required")
+            error.sqlstate = "42501"
+            raise error
+        return await super().fetchval(sql, *args)
+
+    def transaction(self):
+        @asynccontextmanager
+        async def tx():
+            yield
+        return tx()
+
+
+def _job_hides(monkeypatch, conn):
+    @asynccontextmanager
+    async def admin(*_a, **_k):
+        yield conn
+    monkeypatch.setattr(fc, "_admin_connection", admin)
+    older = copy.deepcopy(_mls())
+    older["season"] = "2021"
+    return Store({"2024-25": [ucc_line(), _mls()], "2021": [older]}, status={"2021": "OVER_BUDGET"})
+
+
+def test_job_records_only_the_approved_published_lines_idempotently(monkeypatch, caplog):
+    import logging
+    monkeypatch.delenv(fc.HIDES_APPLY_FLAG, raising=False)
+    conn = JobHideConn()
+    store = _job_hides(monkeypatch, conn)
+    assert asyncio.run(fc.apply_line_hides_job(None, ACTOR, store)) == {"status": "DISABLED"}
+    monkeypatch.setenv(fc.HIDES_APPLY_FLAG, "true")
+    with caplog.at_level(logging.WARNING, logger=fc.log.name):
+        first = asyncio.run(fc.apply_line_hides_job(None, ACTOR, store))
+        second = asyncio.run(fc.apply_line_hides_job(None, ACTOR, store))
+    assert first == {"status": "APPLIED", "written": 1, "already": 0, "refused": 0}
+    assert second == {"status": "APPLIED", "written": 0, "already": 1, "refused": 0}
+    assert [(w[0], w[1], w[2]) for w in conn.writes] == [("2024-25", "topps-chrome-mls", "MLS")]  # never 2021
+    assert "FOOTBALL_LINE_HIDES_APPLIED lines=1 rows=5 already=0 refused=0" in [r.getMessage() for r in caplog.records]
+
+
+def test_job_hides_fail_closed_without_migration_or_admin_right(monkeypatch, caplog):
+    import logging
+    monkeypatch.setenv(fc.HIDES_APPLY_FLAG, "true")
+    assert asyncio.run(fc.apply_line_hides_job(None, ACTOR, _job_hides(monkeypatch, JobHideConn(ready=False)))) == {
+        "status": "MIGRATION_MISSING"}
+    conn = JobHideConn(admin=False)
+    with caplog.at_level(logging.ERROR, logger=fc.log.name):
+        result = asyncio.run(fc.apply_line_hides_job(None, ACTOR, _job_hides(monkeypatch, conn)))
+    assert result == {"status": "FAILED", "reason": "NOT_PLATFORM_ADMIN"} and conn.writes == []
+    assert any("FOOTBALL_LINE_HIDES_APPLY_FAILED reason=NOT_PLATFORM_ADMIN" in r.getMessage() for r in caplog.records)
+
+
+def test_republish_happens_when_only_the_hide_rows_change(monkeypatch):
+    monkeypatch.setenv(hides.FLAG, "true")
+    store = Store({"2024-25": [ucc_line(), _mls()]})
+    marker = fc.publication_modes(linking=False, hidden=[])
+    store.seasons["2024-25"]["published_revision"] = f"{fc.PARSER_REVISION}{marker};seasons=2024-25;sha256:" + "0" * 64
+    assert asyncio.run(fc._modes_changed(store, store.seasons)) is False
+    store.hides[("2024-25", "topps-chrome-mls")] = {"category": "MLS", "rows_at_hide": 5}  # a hide row is added
+    assert asyncio.run(fc._modes_changed(store, store.seasons)) is True
+    marker = fc.publication_modes(linking=False, hidden=list(store.hides))
+    store.seasons["2024-25"]["published_revision"] = f"{fc.PARSER_REVISION}{marker};seasons=2024-25;sha256:" + "0" * 64
+    assert asyncio.run(fc._modes_changed(store, store.seasons)) is False
+    store.hides.clear()  # restored
+    assert asyncio.run(fc._modes_changed(store, store.seasons)) is True
+
+
+def test_publish_outcome_is_one_warning_line(publishing, monkeypatch, caplog):
+    import logging
+    monkeypatch.setenv(fc.PARALLEL_LINKING_FLAG, "true")
+    with caplog.at_level(logging.WARNING, logger=fc.log.name):
+        publish(Store({"2024-25": [ucc_line()]}))
+    lines = [r for r in caplog.records if r.getMessage().startswith("FOOTBALL_CHECKLIST_PUBLISHED ")]
+    assert len(lines) == 1 and lines[0].levelno == logging.WARNING
+    data = json.loads(lines[0].getMessage().split(" ", 1)[1])
+    assert (data["generation"], data["record_count"], data["lines_links_recorded"], data["lines_hidden"]) == (1, 11, 1, 0)
+
+
+def test_job_side_lines_are_warnings(monkeypatch, caplog):
+    import logging
+    monkeypatch.setenv(fc.DRY_RUN_LOG_FLAG, "true")
+    monkeypatch.setenv(fc.HIDES_APPLY_FLAG, "true")
+    conn = JobHideConn()
+    store = _job_hides(monkeypatch, conn)
+    with caplog.at_level(logging.DEBUG, logger=fc.log.name):
+        asyncio.run(fc.log_dry_run_job(None, ACTOR, store, force=True))
+        asyncio.run(fc.apply_line_hides_job(None, ACTOR, store))
+    ours = [r for r in caplog.records if r.getMessage().startswith(("FOOTBALL_CHECKLIST_DRY_RUN", "FOOTBALL_LINE_HIDES"))]
+    assert ours and all(r.levelno >= logging.WARNING for r in ours)

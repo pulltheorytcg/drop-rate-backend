@@ -1436,6 +1436,13 @@ async def publish_staged(pool, actor, *, store=None, object_store=None) -> dict:
             except Exception as exc:  # noqa: BLE001 - the publication is live; the next publish retries
                 links_error = f"{line['season']}/{line['line_slug']}: {_reason(exc)}"[:300]
                 log.error("FOOTBALL_CHECKLIST_LINKS_NOT_RECORDED %s", links_error)
+    # Production shows WARNING and above only: the outcome is one short warning line.
+    log.warning("%s", "FOOTBALL_CHECKLIST_PUBLISHED " + json.dumps({
+        "generation": result.get("generation"), "record_count": len(records),
+        "searchable_records": smoke["total"], "seasons": included, "held": held,
+        "parallel_linking": linking, "lines_links_recorded": len(links_recorded) if linking else None,
+        "links_record_error": links_error, "lines_hidden": len(hidden_out),
+        "rows_hidden": sum(i["rows"] for i in hidden_out), "revision_modes": modes}, sort_keys=True, default=str)[:900])
     return {**result, "source": PROVIDER, "seasons": included, "held": held,
             "rows": len(records), "searchable_records": smoke["total"],
             "lines_restaged": sorted(f"{s}/{slug}" for s, slug in restaged),
@@ -1609,6 +1616,8 @@ async def run_job_once(pool, actor, *, client: httpx.AsyncClient | None = None, 
             # STAGING seasons that now pass the line-skipping rules) publish even when the site
             # is down. A publish failure is written into the same receipt with its reason.
             published, run_id = None, report.run_id if report else None
+            # Owner-approved non-UK hides, recorded by the job itself (switch, default off).
+            await apply_line_hides_job(pool, actor, store)
             try:
                 rechecked = await recheck_staging_seasons(store)
                 state = await store.seasons_state()
@@ -1621,6 +1630,7 @@ async def run_job_once(pool, actor, *, client: httpx.AsyncClient | None = None, 
                 log.error("FOOTBALL_CHECKLIST_PUBLISH_FAILED %s", published["reason"])
             if published is not None:
                 await _record_publish(store, report, run_id, published)
+            await log_dry_run_job(pool, actor, store)
             if report is None and (backoff or today["blocked"]):
                 crawl_state = {"status": "BLOCKED_BACKOFF", **(backoff or {"reason": "blocked earlier today"})}
                 if published is None:
@@ -1645,6 +1655,188 @@ async def _modes_changed(store, state: dict) -> bool:
         log.error("FOOTBALL_CHECKLIST_HIDES_UNREADABLE %s", _reason(exc))
         return False
     return modes != {publication_modes(linking=parallel_linking_enabled(), hidden=list(hidden))}
+
+
+# --------------------------------------------------------------------------- job-side dry run / hides
+# 20 Dec 2026: the lead cannot call founder routes, so the hourly job can (1) log the
+# parallel-linking and line-hides dry runs in bounded Railway log lines, changing nothing, and
+# (2) record the owner-approved hide list through the migration's own functions as the
+# maintenance actor (a platform admin: checked read-only in production on 20 Dec 2026).
+DRY_RUN_LOG_FLAG = "TCG_FOOTBALL_CHECKLIST_DRY_RUN_LOG_ENABLED"
+HIDES_APPLY_FLAG = "TCG_FOOTBALL_CHECKLIST_LINE_HIDES_APPLY_ENABLED"
+DRY_RUN_SAMPLE_LINKS = 40
+LOG_LINE_LIMIT = 900
+_DRY_RUN_SEEN: dict[str, str | None] = {"digest": None}
+
+
+class _CachedStage:
+    """Reads the stage store once; every read after that comes from memory (no writes possible)."""
+
+    def __init__(self, store):
+        self._store, self._state, self._lines = store, None, {}
+
+    async def seasons_state(self):
+        if self._state is None:
+            self._state = await self._store.seasons_state()
+        return self._state
+
+    async def staged_lines(self, seasons):
+        wanted = list(seasons)
+        missing = [s for s in wanted if s not in self._lines]
+        if missing:
+            for line in await self._store.staged_lines(missing):
+                self._lines.setdefault(line["season"], []).append(line)
+            for season in missing:
+                self._lines.setdefault(season, [])
+        return [line for season in wanted for line in self._lines[season]]
+
+
+def _bounded(text: str) -> str:
+    return text if len(text) <= LOG_LINE_LIMIT else text[:LOG_LINE_LIMIT - 3] + "..."
+
+
+def linked_pages_sample(lines: Iterable[dict], limit: int = DRY_RUN_SAMPLE_LINKS) -> list[dict]:
+    """A deterministic sample of linked pages: page -> parent, parallel name, cards moved / kept."""
+    from .football_parallel_links import KIND_PARALLEL, LINK_VIA, plan_parallel_links
+    found = []
+    for line in lines:
+        plan = plan_parallel_links(line)
+        if not plan["pages"]:
+            continue
+        names = {s.get("set_id"): str(s.get("subset") or "") for s in line.get("subsets") or [] if isinstance(s, dict)}
+        page_of = {c.get("checklist_id"): s.get("set_id") for s in line.get("subsets") or [] if isinstance(s, dict)
+                   for c in s.get("cards") or [] if isinstance(c, dict)}
+        moved: dict[int, int] = {}
+        for checklist_id in plan["absorbed"]:
+            moved[page_of.get(checklist_id)] = moved.get(page_of.get(checklist_id), 0) + 1
+        for sid, kind in plan["pages"].items():
+            entries = [p for p in plan["parallels"] if p.get("set_id") == sid and p.get("via") == LINK_VIA]
+            if kind != KIND_PARALLEL:
+                alias = next((a for a in plan["aliases"] if a["set_id"] == sid), None)
+                parent, parallel = (names.get(alias["parent_set_id"]) if alias else None), "(duplicate page)"
+            else:
+                parent = " + ".join(sorted({names.get(e["parent_set_id"], "?") for e in entries})) or "?"
+                parallel = entries[0]["name"] if entries else "?"
+            total = sum(1 for c in page_of.values() if c == sid)
+            key = hashlib.sha256(f"{line.get('season')}/{line.get('line_slug')}/{sid}".encode()).hexdigest()
+            found.append((key, {"season": line.get("season"), "line_slug": line.get("line_slug"),
+                                "page": names.get(sid, "?"), "parent": parent, "parallel": parallel,
+                                "kind": kind, "cards_moved": moved.get(sid, 0),
+                                "cards_kept": total - moved.get(sid, 0)}))
+    return [item for _, item in sorted(found, key=lambda pair: pair[0])[:limit]]
+
+
+async def _other_bytes(pool, actor) -> int:
+    if pool is None:
+        return 0
+    async with _admin_connection(pool, actor) as connection:
+        return int(await connection.fetchval("""
+            select coalesce(sum(raw_bytes),0) from tcg_private.r2_first_catalogue_publications
+            where active and (provider,system_code,language)<>($1,$2,$3)
+            """, PROVIDER, SYSTEM_CODE, LANGUAGE) or 0)
+
+
+async def log_dry_run_job(pool, actor, store, *, force: bool = False) -> dict:
+    """Log the parallel-linking and line-hides dry runs (TCG_FOOTBALL_CHECKLIST_DRY_RUN_LOG_ENABLED).
+
+    Once per process, and again only when the staged data or the active hides change. Reads
+    only; a failure logs FOOTBALL_CHECKLIST_DRY_RUN_FAILED and changes nothing. Never raises.
+    """
+    if not _switch(DRY_RUN_LOG_FLAG):
+        return {"status": "DISABLED"}
+    from . import football_line_hides as hides
+    try:
+        reader = _CachedStage(store)
+        state = await reader.seasons_state()
+        staged = await reader.staged_lines(sorted(state))
+        try:
+            active = await store.hidden_lines() if hasattr(store, "hidden_lines") else {}
+        except hides.MigrationMissing:
+            active = {}
+        digest = hashlib.sha256(json.dumps(
+            [state, staged, sorted(f"{s}/{l}" for s, l in active)], sort_keys=True, default=str,
+            ensure_ascii=False).encode()).hexdigest()
+        if digest == _DRY_RUN_SEEN["digest"] and not force:
+            return {"status": "UNCHANGED"}
+        report = await dry_run_report(reader, other_bytes=await _other_bytes(pool, actor), hidden=active,
+                                      linking=True)
+        plan = hides.dry_run(staged, state, active.keys())
+        totals = report["published_seasons_totals"]
+        log.warning("%s", _bounded("FOOTBALL_CHECKLIST_DRY_RUN_TOTALS " + json.dumps({
+            "rows_before": totals["rows_before"], "rows_after": totals["rows_after"],
+            "distinct_cards": totals["distinct_cards"], "pages_linked": totals["parallel_pages_attached"],
+            "rows_linked": totals["parallel_rows_removed"], "duplicate_pages": totals["duplicate_pages_collapsed"],
+            "duplicate_rows": totals["duplicate_rows_removed"], "kept_unsure_rows": totals["rows_kept_unsure"],
+            "seasons_today": report["today"]["seasons"], "publication_rows_today": report["today"]["rows"],
+            "publication_rows_after": report["after"]["rows"],
+            "would_reenter_if_allowed": report["would_reenter_if_allowed"],
+            "hides_planned": {"lines": plan["lines"], "rows": plan["rows"],
+                              "by_category": {k: f"{v['lines']}/{v['rows']}" for k, v in plan["by_category"].items()}},
+            "hides_active": len(active), "hides_held_season_matches": len(plan["held_season_matches"]),
+            "hides_ambiguous": len(plan["ambiguous"])}, sort_keys=True)))
+        changed = [item for item in report["lines"] if item["rows_after"] != item["rows_before"]]
+        for item in changed:
+            log.warning("%s", _bounded(
+                f"FOOTBALL_CHECKLIST_DRY_RUN_LINE season={item['season']} slug={item['line_slug']} "
+                f"status={item.get('season_status')} before={item['rows_before']} after={item['rows_after']} "
+                f"distinct={item['distinct_cards']} pages_linked={item['parallel_pages_attached']} "
+                f"duplicates={item['duplicate_pages_collapsed']} kept_unsure={item['rows_kept_unsure']}"))
+        published = set(report["today"]["seasons"])
+        sample = linked_pages_sample([line for line in staged if line.get("season") in published])
+        for item in sample:
+            log.warning("%s", _bounded(
+                f"FOOTBALL_CHECKLIST_DRY_RUN_LINK season={item['season']} slug={item['line_slug']} "
+                f"page=\"{item['page']}\" -> parent=\"{item['parent']}\" parallel=\"{item['parallel']}\" "
+                f"kind={item['kind']} cards_moved={item['cards_moved']} cards_kept={item['cards_kept']}"))
+        for item in plan["included"] + plan["held_season_matches"] + plan["ambiguous"]:
+            log.warning("%s", _bounded(
+                f"FOOTBALL_CHECKLIST_DRY_RUN_HIDE season={item['season']} slug={item['line_slug']} "
+                f"rows={item['rows']} status={item['season_status']} "
+                f"decision={'HIDE' if item in plan['included'] else 'LISTED_ONLY'} "
+                f"category={item.get('category') or '-'} already={item['already_hidden']}"
+                + (f" why=\"{item['why']}\"" if item.get("why") else "")))
+        _DRY_RUN_SEEN["digest"] = digest
+        return {"status": "LOGGED", "lines_changed": len(changed), "links_sampled": len(sample)}
+    except Exception as exc:  # noqa: BLE001 - a log-only job never changes anything or fails the pass
+        log.error("FOOTBALL_CHECKLIST_DRY_RUN_FAILED type=%s", type(exc).__name__)
+        return {"status": "FAILED", "error_class": type(exc).__name__}
+
+
+async def apply_line_hides_job(pool, actor, store) -> dict:
+    """Record the owner-approved hide list (TCG_FOOTBALL_CHECKLIST_LINE_HIDES_APPLY_ENABLED).
+
+    Exactly football_line_hides.dry_run's ``included`` lines (published seasons; never held-season
+    or ambiguous matches), through tcg_private.football_line_hide_put as the maintenance actor,
+    idempotently. Fails closed (logged, nothing written) when the migration is missing or the
+    actor is not a platform admin. Showing or hiding still waits for the hides switch. Never raises.
+    """
+    if not _switch(HIDES_APPLY_FLAG):
+        return {"status": "DISABLED"}
+    from . import football_line_hides as hides
+    try:
+        state = await store.seasons_state()
+        staged = await store.staged_lines(sorted(state))
+        async with _admin_connection(pool, actor) as connection:
+            try:
+                current = await hides.active(connection)
+            except hides.MigrationMissing:
+                log.error("FOOTBALL_LINE_HIDES_APPLY_SKIPPED reason=MIGRATION_MISSING")
+                return {"status": "MIGRATION_MISSING"}
+            plan = hides.dry_run(staged, state, current.keys())
+            async with connection.transaction():
+                result = await hides.apply(connection, plan, confirm=hides.CONFIRM_WORD)
+        written = result["written"]
+        log.warning("FOOTBALL_LINE_HIDES_APPLIED lines=%s rows=%s already=%s refused=%s",
+                    len(written), sum(i["rows"] for i in written), len(result["unchanged"]),
+                    ",".join(f"{i['season']}/{i['line_slug']}" for i in result["refused_held"])[:600] or 0)
+        return {"status": "APPLIED", "written": len(written), "already": len(result["unchanged"]),
+                "refused": len(result["refused_held"])}
+    except Exception as exc:  # noqa: BLE001 - fail closed: the transaction rolled back, nothing hidden
+        sqlstate = getattr(exc, "sqlstate", None)
+        reason = "NOT_PLATFORM_ADMIN" if sqlstate == "42501" else "ERROR"
+        log.error("FOOTBALL_LINE_HIDES_APPLY_FAILED reason=%s type=%s sqlstate=%s", reason,
+                  type(exc).__name__, sqlstate or "-")
+        return {"status": "FAILED", "reason": reason}
 
 
 async def _record_publish(store, report: CrawlReport | None, run_id: str | None, published: dict) -> None:
