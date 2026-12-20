@@ -20,8 +20,9 @@ const kyros = (signals) => ({id: 'candidate-1', catalogue_id: 'card-1', rank: 1,
   image_url: 'https://example.test/kyros.png', signals,
   candidate_snapshot: {name: 'Kyros', game: 'One Piece', set_name: 'Royal Blood', card_number: 'OP10-046', language: 'English',
     variant: 'Base', product_type: 'CARD'}});
-const scan = (read, signals) => ({run: {id: 'run-1', decision: 'NEEDS_REVIEW', top_catalogue_id: 'card-1', risk_flags: [],
-  ai_observation: {object_type: 'CARD', game: 'One Piece', language: 'English', name_guess: 'Kyros', card_number: read}},
+const scan = (read, signals, rated) => ({run: {id: 'run-1', decision: 'NEEDS_REVIEW', top_catalogue_id: 'card-1', risk_flags: [],
+  ai_observation: {object_type: 'CARD', game: 'One Piece', language: 'English', name_guess: 'Kyros', card_number: read,
+    ...(rated === undefined ? {} : {card_number_confidence: rated})}},
   candidates: [kyros(signals)]});
 
 function fixture(result) {
@@ -89,5 +90,38 @@ async function look(result) {
     assert.deepEqual(got.plainNote, []); assert.equal(got.fold, null);
     checks++;
   }
-  console.log(`Scan read misread: ${checks} one-character, unsettled, two-character, other-number and same-number checks passed.`);
+  /* 20 Dec 2026 (owner's test scans: Uta OP13-023 read "OP06-023" at 0.55): a number the reader itself rated a
+     guess, settled by the listing, is not stated as what the card says. The seller is asked to check the number
+     (still a doubt), and the raw read is only in the fold. */
+  {
+    const got = await look(scan('OP06-015', override('OP06-015', 'OP10-046'), 0.55));
+    assert.deepEqual(got.plainNote, [], 'no "Read from your card" line on the tile');
+    assert.match(got.fold, /Unclear read from your card: OP06-015 · matched to OP10-046 by its listing/);
+    assert.doesNotMatch(got.sheet, /is not the number read/);
+    assert.match(got.sheet, /the number on your card was hard to read, so check it says OP10-046/, 'still a doubt');
+    checks++;
+  }
+  // Rated 0.60 or more, or not rated at all (0 is a rating; missing is not): as before.
+  for (const rated of [0.6, 0.9, undefined, null, '0.2']) {
+    const got = await look(scan('OP06-015', override('OP06-015', 'OP10-046'), rated));
+    assert.deepEqual(got.plainNote, ['Read from your card: OP06-015'], String(rated));
+    assert.match(got.sheet, /its number \(OP10-046\) is not the number read from your card \(OP06-015\)/);
+    assert.doesNotMatch(got.sheet, /hard to read/);
+    checks++;
+  }
+  // A guess the listing did not settle, or settled to another number than the card's: as before.
+  for (const signals of [{}, override('OP06-015', 'OP10-047')]) {
+    const got = await look(scan('OP06-015', signals, 0.3));
+    assert.deepEqual(got.plainNote, ['Read from your card: OP06-015']);
+    assert.match(got.sheet, /is not the number read/);
+    checks++;
+  }
+  // A guessed read one character off stays the 11 Dec rule (no doubt at all), not the new wording.
+  {
+    const got = await look(scan('OP10-045', override('OP10-045', 'OP10-046'), 0.4));
+    assert.match(got.fold, /^Details ?Read from your card: OP10-045/);
+    assert.doesNotMatch(got.sheet, /hard to read|is not the number read/);
+    checks++;
+  }
+  console.log(`Scan read misread: ${checks} one-character, unsettled, two-character, other-number, same-number and guessed-read checks passed.`);
 })().catch(error => { console.error(error); process.exit(1); });

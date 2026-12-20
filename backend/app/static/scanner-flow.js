@@ -310,11 +310,25 @@ window.DropRateScanner = (() => {
     return Boolean(signal && signal.source === "provider_override" && Number(signal.match) >= 1 && own
       && numberKey(signal.recovered || signal.candidate) === numberKey(own) && oneCharApart(own, read));
   };
+  /* Owner's test scans 20 Dec 2026: the right card was chosen, yet the sheet said "its number (OP13-023) is not the
+     number read from your card (OP06-023)". The reader had rated that number read 0.55: a guess. Since 20 Nov, when
+     the engine settled the number from the card's listing against a read rated under 0.60, the listing's number was
+     the confirmed card's in 11 of 12 scans. Such a read is no longer stated as what the card says: the seller is
+     asked to check the card's number instead (still a doubt, so nothing is waved through), and the raw read sits
+     under the "Details" fold. A read rated 0.60 or more, or with no rating, or no such override, is as before. */
+  const GUESSED_READ_BELOW = 0.60;
+  const readWasAGuess = (item, candidate, read) => {
+    const signal = candidate?.signals?.card_number, own = cardNumber(snapshot(candidate || {}));
+    const rated = item?.run?.ai_observation?.card_number_confidence;
+    return Boolean(signal && signal.source === "provider_override" && Number(signal.match) >= 1 && own && read
+      && numberKey(signal.recovered || signal.candidate) === numberKey(own) && numberKey(own) !== numberKey(read)
+      && typeof rated === "number" && Number.isFinite(rated) && rated < GUESSED_READ_BELOW);
+  };
   const readNumberNote = item => {
     const chosen = selected(item), read = String(item.run?.ai_observation?.card_number || "").trim();
     if (!chosen || !read || book(item)) return "";
     const own = cardNumber(snapshot(chosen));
-    if (readConfirmedNearMiss(chosen, read)) return "";
+    if (readConfirmedNearMiss(chosen, read) || readWasAGuess(item, chosen, read)) return "";
     return own && numberKey(own) !== numberKey(read) ? "Read from your card: " + read : "";
   };
   // The read note, or for a confirmed one-character misread a "Details" fold holding the raw read.
@@ -322,10 +336,12 @@ window.DropRateScanner = (() => {
     const note = readNumberNote(item);
     if (note) return node("p", "dr-scan-result-read", note);
     const chosen = selected(item), read = String(item.run?.ai_observation?.card_number || "").trim();
-    if (!chosen || !read || book(item) || !readConfirmedNearMiss(chosen, read)) return null;
+    const guess = Boolean(chosen && read && !book(item)) && !readConfirmedNearMiss(chosen, read) && readWasAGuess(item, chosen, read);
+    if (!chosen || !read || book(item) || (!readConfirmedNearMiss(chosen, read) && !guess)) return null;
     const fold = node("details", "dr-scan-read-details");
     fold.append(node("summary", "", "Details"),
-      node("p", "dr-scan-result-read", "Read from your card: " + read + " · matched to " + cardNumber(snapshot(chosen)) + " by its listing"));
+      node("p", "dr-scan-result-read", (guess ? "Unclear read from your card: " : "Read from your card: ") + read
+        + " · matched to " + cardNumber(snapshot(chosen)) + " by its listing"));
     return fold;
   };
   const meta = item => {
@@ -534,7 +550,10 @@ window.DropRateScanner = (() => {
     // Night video 6 Dec: a catalogue "58" is the card read as "58/102" (Base Set Pikachu); same number.
     const sameNumber = (a, b) => doubtNumberKey(a) === doubtNumberKey(b)
       || (!/\//.test(a) && /\//.test(b) && doubtNumberKey(a) === doubtNumberKey(b.split("/")[0]));
-    if (own && read && !sameNumber(own, read) && !readConfirmedNearMiss(candidate, read)) doubts.push("its number (" + own + ") is not the number read from your card (" + read + ")");
+    if (own && read && !sameNumber(own, read) && !readConfirmedNearMiss(candidate, read))
+      doubts.push(readWasAGuess(item, candidate, read)
+        ? "the number on your card was hard to read, so check it says " + own
+        : "its number (" + own + ") is not the number read from your card (" + read + ")");
     // 6 Dec 2026: a printing in another language than the card reads (e.g. Korean read, Japanese printing).
     const readLanguage = String(observed.language || "").trim(), ownLanguage = String(card.language || "").trim();
     if (readLanguage && ownLanguage && !/^unknown$/i.test(readLanguage) && readLanguage.toLowerCase() !== ownLanguage.toLowerCase())
