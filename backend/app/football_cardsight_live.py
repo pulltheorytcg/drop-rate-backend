@@ -112,8 +112,10 @@ class LiveConfig:
     picture_ttl_seconds: float = 7 * 86400.0      # pictures and card matches kept on our side
     price_ttl_seconds: float = 24 * 3600.0        # the computed figure only
     failure_ttl_seconds: float = 60.0
-    requests_per_second: float = 2.0
-    max_pacing_wait_seconds: float = 1.5
+    requests_per_second: float = 3.0
+    # A page of tiles asks for every picture at once: requests wait their turn (production
+    # 20 Dec 2026: 15 of 23 tile pictures were refused at a 1.5 s wait and never asked again).
+    max_pacing_wait_seconds: float = 25.0
     timeout_seconds: float = 4.0
     price_window_days: int = 90
     price_currency: str = "USD"
@@ -152,7 +154,8 @@ class LiveConfig:
             # Owner decision 20 Dec 2026: viewed cards' pictures kept 7 days by default; never past 30.
             picture_ttl_seconds=_number("TCG_FOOTBALL_CARDSIGHT_PICTURE_TTL_DAYS", 7, 1, 30) * 86400.0,
             price_ttl_seconds=_number("TCG_FOOTBALL_CARDSIGHT_PRICE_TTL_HOURS", 24, 1, 24) * 3600.0,
-            requests_per_second=_number("TCG_FOOTBALL_CARDSIGHT_REQUESTS_PER_SECOND", 2.0, 0.1, 5.0),
+            requests_per_second=_number("TCG_FOOTBALL_CARDSIGHT_REQUESTS_PER_SECOND", 3.0, 0.1, 5.0),
+            max_pacing_wait_seconds=_number("TCG_FOOTBALL_CARDSIGHT_MAX_PACING_WAIT_SECONDS", 25.0, 0.5, 40.0),
             timeout_seconds=_number("TCG_FOOTBALL_CARDSIGHT_TIMEOUT_SECONDS", 4.0, 0.5, 15.0),
             price_window_days=int(_number("TCG_FOOTBALL_CARDSIGHT_PRICE_WINDOW_DAYS", 90, 7, 365)),
             # CardSight documents every pricing record as "Price in USD" (OpenAPI, 20 Dec 2026).
