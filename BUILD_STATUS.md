@@ -1,3 +1,13 @@
+## 20 December 2026 — Football prices from matched UK listings (three sellers), behind switches
+
+- **Owner (20 Dec):** "with football, lets get the prices. we need pictures for football too." Also decided the same day: eBay listing photos are not to be shown as football pictures; CardSight's pictures are the football picture source (separate work, in progress; bulk storage of CardSight pictures is outside its terms and is not built).
+- **Live before this entry:** PR #1672 merged (`3f7ca745`), deploy healthy 03:47 UTC. 13:00 UTC read-only check: shown-price sweep has run 10 times since the fix; trading cards with a price 240,317 of 279,221; football sweep paced with no 429 since eBay's 08:00 reset; book look-ups wait for the UTC-day ledger cap (first US look-ups after 00:00 UTC 21 Dec).
+- **Prices (`football_prices.py`, migration `20261220100000_football_listing_prices.sql`, `docs/FOOTBALL_PRICES_20261220.md`):** one price per exact printing (checklist card + parallel + print run, raw only) by the existing card rule `reference_asking_estimator.aggregate_comparables` unchanged: one listing per seller, outlier cut, at least three sellers left, spread limits; listings seen in the last 3 days. Tables `tcg.football_listing_prices`, `tcg.football_price_runs` (RLS forced, writes only through three platform-admin functions, no delete). Shown as a bare figure through the one-price rule; never in totals, prefill, listings, settlement or payout (tests assert). Value order includes football figures. Coverage receipt reports `FOOTBALL_UK_ASKING_3_SELLERS`.
+- **Switches (default off):** `TCG_FOOTBALL_PRICES_ENABLED`, `TCG_FOOTBALL_PRICES_DISPLAY_ENABLED`, `TCG_FOOTBALL_SWEEP_KEEP_PRICED_FRESH` (re-reads the productive lines every 60 h so a 3-day price stays alive).
+- **Replay on 20 Dec data (SQL equivalent of the rule):** 237 printings on 231 cards, 227 of them a card's own row (0.17% of 130,378); median £2.41.
+- **Condition rule differs from cards on purpose:** a listing counts when eBay marks it Ungraded or New and the title names no worse condition (football titles rarely say "Near Mint").
+- **Not done:** parallel prices are stored but not shown in browse; no graded football prices; two-seller tier not built (owner rule is three sellers); listings alone will not take football near 90%.
+
 ## 20 December 2026 — Comics and manga look-ups count eBay's own day, cards first
 
 - **Live before this entry:** PR #1671 merged (`750f1773`), deploy healthy 03:24 UTC; the shown-price sweep ran at 03:27 UTC after boot (76,191 rows, 47,502 with a figure, the same count as 19 Dec 19:20).

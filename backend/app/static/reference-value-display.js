@@ -35,13 +35,27 @@ window.DropRateReferenceValue = Object.freeze({
   // recommendedMinor never read it. Founder screens label it (reference-value-source.js).
   dropRateFigure(source) {
     const figure = source?.drop_rate_estimate;
-    if (!figure || figure.is_estimate !== true || figure.price_kind !== "DROP_RATE_ESTIMATE"
+    // A football copy's own printing figure (football_prices.py, 20 Dec 2026): the same bare figure.
+    if (!figure) return this.footballFigure(source);
+    if (figure.is_estimate !== true || figure.price_kind !== "DROP_RATE_ESTIMATE"
       || figure.use !== "DISPLAY_ONLY_NOT_A_MARKET_PRICE" || figure.currency !== "GBP") return null;
     const amount = figure.estimate_minor;
     if (!Number.isSafeInteger(amount) || amount <= 0 || amount >= 5000
       || !Number.isSafeInteger(figure.low_minor) || figure.low_minor > amount
       || !Number.isSafeInteger(figure.high_minor) || figure.high_minor < amount) return null;
     return figure;
+  },
+  // Football (20 Dec 2026): the football_price object the API sends beside a raw football copy or
+  // scan suggestion with no value: its exact printing's figure from UK listings, three or more
+  // sellers. Display only, like the estimate: marketMinor and recommendedMinor never read it.
+  footballFigure(source) {
+    const figure = source?.football_price;
+    if (!figure || figure.price_kind !== "FOOTBALL_LISTING_PRICE" || figure.use !== "DISPLAY_ONLY_NOT_A_MARKET_PRICE"
+      || figure.currency !== "GBP" || !Number.isSafeInteger(figure.estimate_minor) || figure.estimate_minor <= 0
+      || !Number.isSafeInteger(figure.seller_count) || figure.seller_count < 3) return null;
+    const expires = Date.parse(figure.expires_at);
+    if (!Number.isFinite(expires) || expires <= Date.now()) return null;
+    return { ...figure, low_minor: figure.estimate_minor, high_minor: figure.estimate_minor };
   },
   // The figure an item shows when its own value shows nothing at all ("Value unavailable").
   dropRateShown(item) {

@@ -114,6 +114,50 @@ let checks = 0;
 }
 
 {
+  // Football (20 Dec 2026, football_prices.py): a raw football copy's own printing figure from UK
+  // listings, three or more sellers, is the bare figure on collector and seller screens, never a
+  // total or a prefill; founders see basis, sellers and date.
+  const context = {window: {}};
+  vm.runInNewContext(read("reference-value-display.js"), context);
+  vm.runInNewContext(read("reference-value-source.js"), context);
+  const shown = context.window.DropRateReferenceValue, founder = context.window.DropRateReferenceSource;
+  const when = "2026-12-20T12:00:00Z", date = new Date(when).toLocaleDateString("en-GB");
+  const later = new Date(Date.now() + 86400000).toISOString();
+  const figure = {price_kind: "FOOTBALL_LISTING_PRICE", use: "DISPLAY_ONLY_NOT_A_MARKET_PRICE", is_estimate: false,
+    currency: "GBP", estimate_minor: 6499, seller_count: 4, observed_low_minor: 5500, observed_high_minor: 7000,
+    basis: "RAW_UK_EBAY_ASKING_DELIVERED", method: "FOOTBALL_EBAY_UK_ASK_V1", computed_at: when,
+    evidence_at: when, expires_at: later};
+  const cases = [
+    ["football only", {football_price: figure}, "£64.99"],
+    ["no value + football", {reference_value: {status: "UNAVAILABLE", market_value_minor: null}, football_price: figure}, "£64.99"],
+    ["observed wins", {reference_value: {status: "AVAILABLE", method: "CATALOGUE_EBAY_V4", market_value_minor: 2499, checked_at: when}, football_price: figure}, "£24.99"],
+    ["details first", {reference_value: {status: "NEEDS_DETAILS", market_value_minor: null}, football_price: figure}, "Confirm details for value"],
+    ["expired", {football_price: {...figure, expires_at: "2020-01-01T00:00:00Z"}}, "Value unavailable"],
+    ["two sellers", {football_price: {...figure, seller_count: 2}}, "Value unavailable"],
+    ["not display-only", {football_price: {...figure, use: "MARKET_VALUE"}}, "Value unavailable"],
+    ["text amount", {football_price: {...figure, estimate_minor: "6499"}}, "Value unavailable"],
+  ];
+  for (const [name, fields, expected] of cases) {
+    const item = {product_type: "CARD", game: "Sports Cards", ...fields}, original = JSON.stringify(item);
+    const text = shown.text(item, money), about = shown.description(item), compact = shown.compactText(item, money);
+    assert.equal(text, expected, "football " + name);
+    assert.doesNotMatch(text + " " + about + " " + compact + " " + shown.label(item), SOURCE, "football " + name);
+    assert.doesNotMatch(text + " " + about + " " + compact, DATED, "football " + name + ": a date beside a price");
+    assert.equal(about, "", "football " + name);
+    if (expected === "£64.99") {
+      assert.equal(compact, "£64.99", name);
+      assert.equal(founder.text(item, money), "UK asking (football, 3+ sellers): £64.99 · 4 sellers", name);
+      assert.ok(founder.description(item).includes("computed " + date), name + ": founder date");
+      assert.match(founder.description(item), /not counted in totals, never a sell or listing price/, name);
+    }
+    assert.equal(shown.marketMinor(item), expected === "£24.99" ? 2499 : null, "football " + name + ": never a total");
+    assert.equal(shown.recommendedMinor(item), null, "football " + name + ": never a prefill");
+    assert.equal(JSON.stringify(item), original, "football " + name + ": the payload is unchanged");
+    checks++;
+  }
+}
+
+{
   // Worth-grading panel (graded asking prices): no source named, the figure for the raw value.
   const dom = new JSDOM("", {runScripts: "outside-only", url: "https://example.test"});
   dom.window.eval(read("grading-marker.js"));

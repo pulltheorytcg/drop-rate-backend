@@ -680,6 +680,9 @@ async def _run_payload(connection, run_id: UUID) -> dict[str, Any]:
     # A Drop Rate estimate beside a suggestion with no price (TCG_DROP_RATE_ESTIMATES_DISPLAY_ENABLED,
     # default off). A separate field: the value fields, totals and auto-accept never read it.
     candidates = await add_to_scan_candidates(connection, candidates)
+    # Football suggestions: their printing's figure, display only (TCG_FOOTBALL_PRICES_DISPLAY_ENABLED).
+    from .football_prices import add_to_held_items
+    candidates = await add_to_held_items(connection, candidates)
     feedback = await connection.fetch(
         """
         select

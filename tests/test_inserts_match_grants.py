@@ -47,6 +47,8 @@ NO_INSERT_FOR_TCG_API = frozenset({
     "automation_events",
     "automation_heartbeats",
     "collectible_systems",
+    "football_listing_prices",   # 20261220100000: written only through security-definer functions
+    "football_price_runs",
     "founder_app_accounts",
     "founder_invites",
     "owner_invite_email_events",

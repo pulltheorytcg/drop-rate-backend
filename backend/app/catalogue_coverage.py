@@ -259,6 +259,10 @@ def coverage_by_line(by_game, at_100, catalogue=None):
             "none_by_reason": {"NO_CARDMARKET_LINK": 0, "FINISH_NOT_PRICED": 0, "NO_SOURCE": 0}})
         line["stored"] += source["stored_references"]
         line["released"] += source["released_references"]
+        # Football checklist rows with their own printing's figure (football_prices.py) are exact.
+        line["exact"] += source.get("exact_prices") or 0
+        if source.get("exact_at_100_minor_or_more") and line["priced_at_100_minor_or_more"] is not None:
+            line["priced_at_100_minor_or_more"] += source["exact_at_100_minor_or_more"]
         if source["cardmarket_guides"] is None:
             line["status"] = "NOT_MEASURED"
         reasons = source["none_by_reason"] or {}
