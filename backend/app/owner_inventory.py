@@ -148,9 +148,16 @@ async def add_football_artwork(connection, raw_items, linked_ids=None) -> None:
         return
     from .football_checklist_api import linked_pictures
     pictures = await linked_pictures(connection, [item["catalogue_id"] for item in wanted])
+    from .football_cardsight_live import LiveConfig
+    live = LiveConfig.from_env()
     for item in wanted:
         picture = pictures.get(item["catalogue_id"])
         if picture and (picture["copied"] or len(raw_items) == 1):
+            item["reference_image_path"] = f"/api/v1/owner/inventory/{item['id']}/reference-image"
+        elif (not picture and live.pictures and live.api_key
+              and (len(raw_items) == 1 or live.grid_pictures)):
+            # No checklist picture: CardSight's picture of exactly this card is tried when the item
+            # is shown (football_cardsight_api.inventory_picture). Never a listing picture.
             item["reference_image_path"] = f"/api/v1/owner/inventory/{item['id']}/reference-image"
 
 
@@ -443,6 +450,12 @@ async def reference_image(inventory_id: UUID, request: Request,
                 and _football_language(item)):
             from .football_checklist_api import exact_linked_picture
             football = await exact_linked_picture(connection, item.get("catalogue_id"))
+            if not football:
+                # CardSight's picture of exactly this copy's card and parallel (switch default off).
+                from .football_cardsight_api import inventory_picture
+                response = await inventory_picture(connection, item.get("catalogue_id"))
+                if response is not None:
+                    return response
     if football:
         # Our stored copy of exactly this card's checklist picture (copied now if this is the
         # first look); never the provider's address.

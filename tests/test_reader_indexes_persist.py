@@ -301,3 +301,12 @@ def test_settings_default_off():
     assert {f.name: f.default for f in dataclasses.fields(Settings)}["r7c_reader_indexes_enabled"] is False
     source = (ROOT / "backend/app/settings.py").read_text(encoding="utf-8")
     assert 'r7c_reader_indexes_enabled=_failsafe_boolean("TCG_R7C_READER_INDEXES", False)' in source
+
+
+def test_the_founder_page_has_the_index_card_and_its_ui_test():
+    """20 Dec 2026: Check and Build on the founders page (founder-reader-indexes.js), over the two routes above."""
+    html = (ROOT / "backend/app/static/owner.html").read_text(encoding="utf-8")
+    assert '<script src="/assets/founder-reader-indexes.js?v=' in html
+    script = (ROOT / "backend/app/static/founder-reader-indexes.js").read_text(encoding="utf-8")
+    assert '"/api/v1/founder/recognition/reader-indexes"' in script and "innerHTML" not in script
+    assert "founder-reader-indexes.cjs" in (ROOT / "tests/ui/package.json").read_text(encoding="utf-8")

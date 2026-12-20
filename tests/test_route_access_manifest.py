@@ -39,7 +39,8 @@ HEADINGS = ("INTERNAL", "SELLER", "PUBLIC", "MACHINE")
 SELLER_USER = UUID("00000000-0000-4000-8000-000000000051")
 SELLER_OWNER = UUID("00000000-0000-4000-8000-0000000000b1")
 SAMPLE_ID = "00000000-0000-4000-8000-000000000003"
-STAFF_REFUSALS = ("Platform administrator access required", "Verified founder Business access required")
+STAFF_REFUSALS = ("Platform administrator access required", "Verified founder Business access required",
+                  "Founder access required")
 
 # INTERNAL routes whose staff check runs inside the handler, after FastAPI has read the request body. The body
 # only has to pass validation: the seller is refused before any of it is used.
@@ -47,6 +48,7 @@ SELLER_BODIES = {
     "POST /api/v1/automation/recovery/dead-letters/{event_id}/replay": {
         "reason": "route access test", "confirmation": "REPLAY DEAD LETTER"},
     "POST /api/v1/founder/language-check/{inventory_id}/clear": {"version": 1, "kept": "English"},
+    "POST /api/v1/founder/football-cardsight/purge-all": {"confirm": "DELETE_ALL_CARDSIGHT_CACHE"},
     "POST /api/v1/founder/whatnot-shopify/identifiers": {
         "field": "app_id", "value": "123456", "note": "route access test"},
     "POST /api/v1/founder/whatnot-shopify/order-items/{order_item_id}/fee": {

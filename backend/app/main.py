@@ -68,6 +68,7 @@ from .catalogue_saved import router as catalogue_saved_router
 from .owner_collectibles import router as owner_collectibles_router
 from .football_checklist_api import router as football_checklist_router
 from .football_prices import router as football_prices_router
+from .football_cardsight_api import router as football_cardsight_router
 from .book_ebay_context import router as book_ebay_context_router
 from .inventory_intelligence import router as inventory_intelligence_router
 from .inventory_market_values import router as inventory_market_values_router
@@ -433,6 +434,11 @@ def create_app() -> FastAPI:
             # each pass also honours CATALOGUE_OPERATOR_BULK_HOLD.
             from . import football_checklist
             maintenance_tasks.append(asyncio.create_task(football_checklist.run_loop(
+                job_db, settings.catalogue_maintenance_actor_user_id)))
+            # Football pictures and prices from CardSight (football_cardsight_live.py): expired
+            # cache rows and memory entries purged every 30 minutes (CardSight terms 3(c)).
+            from .football_cardsight_api import run_cache_purge_loop
+            maintenance_tasks.append(asyncio.create_task(run_cache_purge_loop(
                 job_db, settings.catalogue_maintenance_actor_user_id)))
             # Football listings for the own-price model (football_listing_sweep.py). Quiet unless
             # TCG_FOOTBALL_LISTING_SWEEP_ENABLED=true and its migration is applied.
@@ -838,6 +844,7 @@ def create_app() -> FastAPI:
     app.include_router(owner_collectibles_router)
     app.include_router(football_checklist_router)
     app.include_router(football_prices_router)
+    app.include_router(football_cardsight_router)
     app.include_router(book_ebay_context_router)
     app.include_router(condition_review_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(competitive_intelligence_router, dependencies=[Depends(require_platform_admin_request)])
