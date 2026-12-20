@@ -4,12 +4,18 @@ from __future__ import annotations
 import asyncio
 import io
 import hashlib
+import logging
 import time
 from collections import OrderedDict
+from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from PIL import Image
 
-from .recognition_images import ReferenceImagePayload, reference_image_bytes
+from .recognition_images import (ReferenceFetchFailure, ReferenceImagePayload, note_reference_fetch_failure,
+                                 reference_fetch_failure, reference_image_bytes)
+
+logger = logging.getLogger(__name__)
 
 MAX_BYTES = 32_000_000
 MAX_ENTRIES = 1024
@@ -45,7 +51,12 @@ async def reference_thumbnail(url):
             original = await reference_image_bytes(url)
             if original is None:
                 return None
-            payload = await asyncio.to_thread(thumbnail, original)
+            try:
+                payload = await asyncio.to_thread(thumbnail, original)
+            except (OSError, ValueError, Image.DecompressionBombError):
+                # An upstream file Pillow cannot resize is "no usable picture", never a 500.
+                note_reference_fetch_failure(url, ReferenceFetchFailure("INVALID", 200))
+                return None
             _cache[url] = (time.monotonic() + TTL, payload)
             _cache.move_to_end(url)
             total = sum(len(row[1].data) for row in _cache.values())
@@ -72,3 +83,96 @@ async def close_artwork_tasks():
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
     _inflight.clear()
+
+
+# 20 Dec 2026: the browse picture route (catalogue_browser.reference_image and the owner
+# collection's reference picture). On 19 Dec seven tiles answered 502 because TCGdex has no
+# file at all for three 30th Celebration Mew printings (B, G, R: high and low both 404), and
+# every view fetched the provider again. Now: a picture the provider does not have (404/410,
+# or an unusable file) answers 404 so the tile keeps its placeholder; a passing fault (5xx,
+# connection error) is retried once, then answers 502 with Retry-After; a refusal (403) or
+# rate limit (429) is never retried at once. Every failure is remembered briefly so a burst
+# of tiles does not reach the provider again. Never a substitute picture (CLAUDE.md 9-10).
+MISSING_TTL = 30 * 60
+REFUSED_TTL = 5 * 60
+TRANSIENT_TTL = 30
+RATE_LIMIT_MAX_TTL = 5 * 60
+RETRY_DELAY = 0.25
+UNAVAILABLE_MAX_ENTRIES = 1024
+PERMANENT_KINDS = frozenset({"MISSING", "INVALID"})
+RETRYABLE_KINDS = frozenset({"UPSTREAM_ERROR", "TRANSPORT"})
+_unavailable: OrderedDict[tuple[str, str], tuple[float, "BrowseImageFailure"]] = OrderedDict()
+
+
+@dataclass(frozen=True, slots=True)
+class BrowseImageFailure:
+    kind: str
+    status: int | None
+    retry_after: int
+    fresh: bool  # this request reached the provider (log it); False = remembered failure
+
+    @property
+    def missing(self) -> bool:
+        return self.kind in PERMANENT_KINDS
+
+
+def _ttl(failure: ReferenceFetchFailure) -> int:
+    if failure.kind in PERMANENT_KINDS:
+        return MISSING_TTL
+    if failure.kind == "REFUSED":
+        return REFUSED_TTL
+    if failure.kind == "RATE_LIMITED":
+        value = (failure.retry_after or "").strip()
+        return min(RATE_LIMIT_MAX_TTL, max(TRANSIENT_TTL, int(value))) if value.isdigit() else 60
+    return TRANSIENT_TTL
+
+
+def _remember(key: tuple[str, str], failure: ReferenceFetchFailure) -> BrowseImageFailure:
+    ttl = _ttl(failure)
+    result = BrowseImageFailure(failure.kind, failure.status, ttl, True)
+    _unavailable[key] = (time.monotonic() + ttl, result)
+    _unavailable.move_to_end(key)
+    while len(_unavailable) > UNAVAILABLE_MAX_ENTRIES:
+        _unavailable.popitem(last=False)
+    return result
+
+
+def reference_host(url: str) -> str:
+    try:
+        return urlsplit(url).hostname or ""
+    except (TypeError, ValueError):
+        return ""
+
+
+async def browse_reference_image(url: str, *, size: str = "grid", thumbnail_fetch=None, original_fetch=None
+                                 ) -> tuple[ReferenceImagePayload | None, BrowseImageFailure | None]:
+    """One browse picture: the bytes, or why there is none. Never raises for provider faults.
+
+    The route modules pass their own imported fetchers so existing test doubles still apply."""
+    key = (url, "grid" if size == "grid" else "detail")
+    remembered = _unavailable.get(key)
+    if remembered is not None:
+        expires, failure = remembered
+        if expires > time.monotonic():
+            left = max(1, int(expires - time.monotonic()))
+            return None, BrowseImageFailure(failure.kind, failure.status, left, False)
+        _unavailable.pop(key, None)
+    fetch = ((thumbnail_fetch or reference_thumbnail) if key[1] == "grid"
+             else (original_fetch or reference_image_bytes))
+    for attempt in range(2):
+        payload = await fetch(url)
+        if payload is not None:
+            return payload, None
+        failure = reference_fetch_failure(url)
+        if failure is None:
+            # Too many cold fetches already in flight: nothing reached the provider.
+            return None, BrowseImageFailure("BUSY", None, 2, False)
+        if attempt == 0 and failure.kind in RETRYABLE_KINDS:
+            await asyncio.sleep(RETRY_DELAY)
+            continue
+        return None, _remember(key, failure)
+    return None, None  # pragma: no cover - the loop always returns
+
+
+def clear_browse_failures() -> None:
+    _unavailable.clear()
