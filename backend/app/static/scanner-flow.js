@@ -668,8 +668,11 @@ window.DropRateScanner = (() => {
   /* Phone test 6 Dec 2026: six scans had the right number but another version (base,
      parallel, reprint) first; picture scores were all but equal (0.96-1.00), so the order
      was a coin toss. Versions of the suggested number within this score band are shown
-     together, with their artwork, for one tap. Nothing is chosen for the seller. */
-  const VERSION_SCORE_BAND = 0.06;
+     together, with their artwork, for one tap. Nothing is chosen for the seller.
+     Owner test 20 Dec 2026 (65 One Piece scans): only versions scoring within 0.06 of the first were shown, and in 8
+     of his 22 "Wrong" taps a version of the suggested number was left out by that (Kaido OP17-063 Alternate Art was
+     13th at 0.69 and he had to search; the P-104 and OP07-119 parallels likewise). Scores do not tell versions of
+     one number apart, so every version of the suggested number is shown, in the engine's order. */
   /* 8 Dec 2026 (live check): a label a seller reads is never a bare internal number ("569201"). */
   const readable = value => (value && !/^\s*\d+\s*$/.test(String(value)) ? String(value) : "");
   const versionLabel = candidate => {
@@ -691,13 +694,10 @@ window.DropRateScanner = (() => {
     if (!number) return [];
     const tieFlag = flags.some(flag => TIE_FLAGS.includes(flag));
     if (!tieFlag && item.selected) return [];
-    const topScore = Number(top.score);
     const seen = new Set();
     return (item.candidates || []).filter(candidate => {
       const key = candidate.catalogue_id || candidate.id;
       if (!key || seen.has(key) || printingNumber(candidate) !== number) return false;
-      const score = Number(candidate.score);
-      if (!tieFlag && Number.isFinite(topScore) && Number.isFinite(score) && topScore - score > VERSION_SCORE_BAND) return false;
       seen.add(key); return true;
     }).slice(0, MAX_VERSION_TILES);
   };

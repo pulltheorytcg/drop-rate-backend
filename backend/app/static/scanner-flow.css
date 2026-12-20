@@ -157,7 +157,8 @@
 .dr-scan-search-tile small { position: absolute; left: 0; right: 0; top: 102px; font-size: 8px; line-height: 1.5; color: var(--scan-muted); }
 .dr-scanner .dr-scan-alternative { padding: 0 0 6px; background: transparent; border-bottom: 4px solid transparent; flex-shrink: 0; }
 .dr-scan-alternative[aria-pressed="true"] { border-bottom-color: var(--scan-cyan); }
-.dr-scan-alternative-thumb { width: 70px; height: 98px; }
+/* Owner recording 20 Dec 2026: versions of one number could not be told apart at 70 x 98. */
+.dr-scan-alternative-thumb { width: 96px; height: 134px; }
 .dr-scan-detail-identity { display: grid; grid-template-columns: 1fr max-content; align-items: center; gap: 6px 12px; margin: 9px 0 17px; }
 .dr-scan-detail-identity h3 { font-size: 18px; font-weight: 600; line-height: 1.35; }
 .dr-scan-detail-identity strong { font-size: 18px; font-weight: 500; }
