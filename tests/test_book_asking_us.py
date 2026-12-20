@@ -213,7 +213,7 @@ def both(monkeypatch):
         monkeypatch.setattr(asking, "operator_bulk_hold_requested", lambda: False)
         monkeypatch.setenv(asking.AUTO_FLAG, "true" if uk_switch else "false")
         monkeypatch.setenv(asking.US_FLAG, "true" if us_switch else "false")
-        asking._auto_unconcluded.clear(); asking._us_unconcluded.clear()
+        asking._auto_unconcluded.clear(); asking._us_unconcluded.clear(); asking._backoff.update(until=None, reason=None)
         return db
     yield start
     asking._auto_unconcluded.clear(); asking._us_unconcluded.clear()
@@ -283,12 +283,14 @@ def test_the_day_running_out_mid_pass_stops_and_keeps_what_was_saved(both):
                   C: us_items(1000, 1500, 2000)})
     report, _ = run(uk, us)
     assert us.asked == [A, B] and report["us"]["stopped"] == "DAILY_CALL_LIMIT" and report["us"]["found"] == 1
-    assert db.table[A]["marketplace"] == "EBAY_US" and db.table[B]["marketplace"] == db.table[C]["marketplace"] == "EBAY_GB"
-    # The UK part stopping on the day's calls means the US part is not started at all.
+    # Each edition is asked on eBay US right after its UK look-up, so the stop leaves C for the next day.
+    assert uk.asked == [A, B] and report["stopped"] == "DAILY_CALL_LIMIT"
+    assert db.table[A]["marketplace"] == "EBAY_US" and db.table[B]["marketplace"] == "EBAY_GB" and C not in db.table
+    # The UK part stopping on the day's calls stops the pass for both markets.
     db = both([row(A)], asking_rows={B: {"status": "NO_EXACT_LISTINGS", "marketplace": "EBAY_GB", "expires_at": NOW + timedelta(days=3)}})
     us = Service({})
     report, _ = run(Service({A: {"status": "UNAVAILABLE", "reason": "DAILY_CALL_LIMIT"}}), us)
-    assert report["stopped"] == "DAILY_CALL_LIMIT" and "us" not in report and us.asked == []
+    assert report["stopped"] == "DAILY_CALL_LIMIT" and us.asked == [] and report["us"]["looked_up"] == 0
 
 
 def test_no_calls_left_today_asks_nothing_on_either_market(both):

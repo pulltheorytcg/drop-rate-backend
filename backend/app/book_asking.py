@@ -44,6 +44,10 @@ nothing. Choices, and why:
 * The row keeps marketplace, source currency, the USD middle and the rate used.
 * Single issues have no ISBN and never enter this route.
 
+Turns (20 Dec 2026): the UK part used to run first and take the whole pass and day, so eBay US was
+never asked. Now an edition the UK has just found nothing for is asked on eBay US in the same pass,
+and older "nothing in the UK" editions take turns with the UK queue. See ``_pass``.
+
 Founder only, to measure the US hit rate on real books once deployed:
     POST /api/v1/founder/book-asking/us-run    {"confirm": "RUN_BOOK_ASKING_US", "limit": 1..50}
 """
@@ -357,6 +361,8 @@ async def us_step(pool: Any, settings: Any, actor: Any, *, limit: int, clock: An
         return {**report, "reason": "NOTHING_DUE"}
     if used >= NEW_LINE_DAILY_CAP:
         return {**report, "reason": "DAILY_CALL_LIMIT"}
+    if _backing_off(clock()):
+        return {**report, "reason": "PROVIDER_BACKOFF"}
     fx = await usd_rate(fx_provider or EcbHistoricalFxProvider(), now=clock())
     if fx is None:
         return {**report, "reason": "FX_RATE_UNAVAILABLE"}
@@ -369,13 +375,17 @@ async def us_step(pool: Any, settings: Any, actor: Any, *, limit: int, clock: An
             reason = result.get("reason") or "NOT_CONCLUDED"
             if reason in STOP_REASONS:
                 report["stopped"] = reason
+                _remember_backoff(reason, (service,), clock())
                 break
             _us_unconcluded[target.catalogue_id] = today
             report["not_saved"] += 1
             continue
         async with user_connection(pool, actor, f"book-asking-us:{uuid4()}") as connection:
             await require_platform_admin(connection)
-            await connection.execute(SAVE_US_SQL, *row)
+            outcome = await connection.execute(SAVE_US_SQL, *row)
+        if isinstance(outcome, str) and outcome.endswith(" 0"):
+            report["not_saved"] += 1
+            continue
         report["looked_up"] += 1
         report["found" if row[2] == "AVAILABLE" else "not_found"] += 1
     return report
@@ -403,34 +413,169 @@ async def book_asking_us_run(payload: UsRunRequest, request: Request,
     return {"mode": "APPLIED", **report}
 
 
-async def _auto(pool: Any, settings: Any, actor: Any, service: Any, clock: Any) -> dict:
-    async def read() -> tuple[list[dict[str, Any]], int]:
-        async with user_connection(pool, actor, f"book-asking-auto:{uuid4()}", readonly_snapshot=True) as connection:
-            await require_platform_admin(connection)
-            return ([dict(r) for r in await connection.fetch(EDITIONS_SQL)],
-                    int(await connection.fetchval(NEW_LINES_USED_TODAY_SQL, sorted(NEW_LINE_JOBS))))
+# A provider refusal (429, access, outage) stops the pass, and the next passes ask nothing on either
+# market until the wait eBay asked for has passed: each pass builds a fresh look-up service, so the
+# service's own back-off alone would be forgotten six minutes later. Kept in this process only.
+PROVIDER_STOPS = {"PROVIDER_RATE_LIMIT": 3600, "PROVIDER_ACCESS_REQUIRED": 86400, "PROVIDER_UNAVAILABLE": 300}
+_backoff: dict[str, Any] = {"until": None, "reason": None}
 
-    rows, used = await read()
-    today = clock().date()
-    for key in [k for k, day in _auto_unconcluded.items() if day != today]:
-        del _auto_unconcluded[key]
-    planned = plan(rows, now=clock())
-    queue = [e for e in planned["queue"] if e["target"].catalogue_id not in _auto_unconcluded]
-    report = {"editions": planned["editions"], "due": len(queue), "looked_up": 0, "found": 0, "not_found": 0,
-              "not_saved": 0, "stopped": None, "calls_used_today": used, "daily_cap": NEW_LINE_DAILY_CAP}
-    if not queue:
-        return {**report, "reason": "NOTHING_DUE"}
+
+def _remember_backoff(reason: str | None, services: tuple, now: datetime) -> None:
+    if reason not in PROVIDER_STOPS:
+        return
+    # The wait the look-up service set from eBay's answer (Retry-After for a 429), else the default.
+    waits = []
+    for svc in services:
+        until, clock = getattr(svc, "blocked_until", None), getattr(svc, "monotonic", None)
+        if isinstance(until, (int, float)) and not isinstance(until, bool) and callable(clock):
+            if until - clock() > 0:
+                waits.append(until - clock())
+    wait = max(waits) if waits else float(PROVIDER_STOPS[reason])
+    until = now + timedelta(seconds=min(wait, 86400))
+    if _backoff["until"] is None or until > _backoff["until"]:
+        _backoff.update(until=until, reason=reason)
+
+
+def _backing_off(now: datetime) -> str | None:
+    if _backoff["until"] is not None and now < _backoff["until"]:
+        return _backoff["reason"]
+    _backoff.update(until=None, reason=None)
+    return None
+
+
+def _interleave(first: list, second: list) -> list:
+    out = []
+    for i in range(max(len(first), len(second))):
+        out += first[i:i + 1] + second[i:i + 1]
+    return out
+
+
+async def _pass(pool: Any, settings: Any, actor: Any, service: Any, us_service: Any, fx_provider: Any,
+                clock: Any) -> dict:
+    """One automatic pass over both markets, sharing one bound and the one 500-call day.
+
+    Until 20 Dec 2026 the UK part ran first and took the whole per-pass bound and then the whole day
+    while any UK edition was due, so eBay US was never asked (logged as "NOTHING_DUE" with 159
+    waiting). Now:
+    * an edition whose UK look-up has just found no exact listing is asked on eBay US straight away,
+      in the same pass (UK first, always, per edition);
+    * editions the UK found nothing for earlier wait in a US queue that takes turns with the UK
+      queue, one each, stock first in both, so neither market starves the other.
+    A stop (day's calls, ledger, provider) ends the pass for both markets.
+    """
+    uk_on, us_on = auto_enabled(), us_enabled()
+    now = clock()
+    today = now.date()
+    for memo in (_auto_unconcluded, _us_unconcluded):
+        for key in [k for k, day in memo.items() if day != today]:
+            del memo[key]
+    async with user_connection(pool, actor, f"book-asking-auto:{uuid4()}", readonly_snapshot=True) as connection:
+        await require_platform_admin(connection)
+        rows = [dict(r) for r in await connection.fetch(EDITIONS_SQL)]
+        used = int(await connection.fetchval(NEW_LINES_USED_TODAY_SQL, sorted(NEW_LINE_JOBS)))
+        us_ready = bool(us_on and await connection.fetchval(US_READY_SQL))
+        waiting = [str(r["catalogue_id"]) for r in await connection.fetch(US_QUEUE_SQL, now)] if us_ready else []
+    planned = plan(rows, now=now)
+    uk_queue = [e for e in planned["queue"] if e["target"].catalogue_id not in _auto_unconcluded] if uk_on else []
+    ready = {}
+    for r in rows:
+        target = edition_target(r)
+        if target is not None:
+            ready[target.catalogue_id] = {"target": target, "in_stock": bool(r.get("in_stock"))}
+    # Only editions that pass the look-up's own readiness rule today are asked about on eBay US.
+    us_queue = [ready[c] for c in waiting if c in ready and c not in _us_unconcluded]
+    us_queue.sort(key=lambda e: not e["in_stock"])         # stable: stock first, then oldest checked
+    report = ({"editions": planned["editions"], "due": len(uk_queue), "looked_up": 0, "found": 0, "not_found": 0,
+               "not_saved": 0, "stopped": None, "calls_used_today": used, "daily_cap": NEW_LINE_DAILY_CAP}
+              if uk_on else {"looked_up": 0, "stopped": None, "calls_used_today": used, "daily_cap": NEW_LINE_DAILY_CAP})
+    us = {"market": "EBAY_US", "due": len(us_queue), "looked_up": 0, "found": 0, "not_found": 0, "not_saved": 0,
+          "after_uk": 0, "stopped": None, "min_sellers": US_MIN_SELLERS}
+    if us_on:
+        report["us"] = us
+        if not us_ready:
+            us["reason"] = "MIGRATION_MISSING"
+    if not uk_queue and not us_queue:
+        report["reason"] = "NOTHING_DUE"
+        if us_ready:
+            us["reason"] = "NOTHING_DUE"
+        return report
     if used >= NEW_LINE_DAILY_CAP:
-        return {**report, "reason": "DAILY_CALL_LIMIT"}
-    service = service or _service(settings, str(actor), pool)
-    for edition in queue[:AUTO_MAX_EDITIONS]:
+        report["reason"] = "DAILY_CALL_LIMIT"
+        if us_ready:
+            us["reason"] = "DAILY_CALL_LIMIT"
+        return report
+
+    uk_service = None
+    state: dict[str, Any] = {"fx": None, "fx_asked": False, "us_service": us_service, "us_off": None}
+    room = AUTO_MAX_EDITIONS
+
+    async def us_lookup(target: Any) -> str | None:
+        """One eBay US look-up and its save. Returns a stop reason, or None to carry on."""
+        nonlocal room
+        if state["us_off"]:
+            return None
+        if not state["fx_asked"]:
+            state["fx_asked"] = True
+            state["fx"] = await usd_rate(fx_provider or EcbHistoricalFxProvider(), now=clock())
+            if state["fx"] is None:
+                state["us_off"] = us["reason"] = "FX_RATE_UNAVAILABLE"
+                return None
+            us["fx_rate"] = str(state["fx"]["rate"])
+        if state["us_service"] is None:
+            state["us_service"] = _service(settings, str(actor), pool, us=True)
+        room -= 1
+        try:
+            result = await state["us_service"].get(target)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # What was saved stays saved; the US part is retried by the next pass.
+            log.error("BOOK_ASKING_US_FAILED type=%s", type(exc).__name__)
+            state["us_off"] = us["reason"] = type(exc).__name__
+            return None
+        row = us_stored(result, target, state["fx"], now=clock())
+        if row is None:
+            reason = result.get("reason") or "NOT_CONCLUDED"
+            if reason in STOP_REASONS:
+                us["stopped"] = reason
+                return reason
+            _us_unconcluded[target.catalogue_id] = today
+            us["not_saved"] += 1
+            return None
+        async with user_connection(pool, actor, f"book-asking-us:{uuid4()}") as connection:
+            await require_platform_admin(connection)
+            outcome = await connection.execute(SAVE_US_SQL, *row)
+        if isinstance(outcome, str) and outcome.endswith(" 0"):
+            # The UK row changed meanwhile (for example a UK price was found): nothing is overwritten.
+            us["not_saved"] += 1
+            return None
+        us["looked_up"] += 1
+        us["found" if row[2] == "AVAILABLE" else "not_found"] += 1
+        return None
+
+    work = (_interleave([("UK", e) for e in uk_queue if e["in_stock"]], [("US", e) for e in us_queue if e["in_stock"]])
+            + _interleave([("UK", e) for e in uk_queue if not e["in_stock"]],
+                          [("US", e) for e in us_queue if not e["in_stock"]]))
+    stopped = None
+    for market, edition in work:
+        if room < 1:
+            break
         target = edition["target"]
-        result = await service.get(target)
+        if market == "US":
+            if state["us_off"]:
+                continue
+            stopped = await us_lookup(target)
+            if stopped:
+                break
+            continue
+        uk_service = uk_service or service or _service(settings, str(actor), pool)
+        room -= 1
+        result = await uk_service.get(target)
         row = stored(result, target, now=clock())
         if row is None:
             reason = result.get("reason") or "NOT_CONCLUDED"
             if reason in STOP_REASONS:
-                report["stopped"] = reason
+                stopped = report["stopped"] = reason
                 break
             _auto_unconcluded[target.catalogue_id] = today
             report["not_saved"] += 1
@@ -440,25 +585,16 @@ async def _auto(pool: Any, settings: Any, actor: Any, service: Any, clock: Any) 
             await save_uk(connection, row)
         report["looked_up"] += 1
         report["found" if row[2] == "AVAILABLE" else "not_found"] += 1
-    return report
-
-
-async def _both(pool: Any, settings: Any, actor: Any, service: Any, us_service: Any, fx_provider: Any,
-                clock: Any) -> dict:
-    """UK first (when its switch is on), then eBay US for what the UK left empty (when its switch is on).
-    The two share one per-pass edition bound; a stop in the UK part (day's calls, provider) skips the US."""
-    report = await _auto(pool, settings, actor, service, clock) if auto_enabled() else {"looked_up": 0, "stopped": None}
-    if us_enabled() and not report.get("stopped") and report.get("reason") != "DAILY_CALL_LIMIT":
-        left = AUTO_MAX_EDITIONS - int(report.get("looked_up") or 0) - int(report.get("not_saved") or 0)
-        try:
-            report["us"] = await us_step(pool, settings, actor, limit=left, clock=clock, service=us_service,
-                                         fx_provider=fx_provider)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            # What the UK part saved stays reported; the US part is retried by the next pass.
-            log.error("BOOK_ASKING_US_FAILED type=%s", type(exc).__name__)
-            report["us"] = {"market": "EBAY_US", "reason": type(exc).__name__, "looked_up": 0}
+        if row[2] == "NO_EXACT_LISTINGS" and us_ready and room > 0:
+            before = us["looked_up"] + us["not_saved"]
+            stopped = await us_lookup(target)
+            us["after_uk"] += us["looked_up"] + us["not_saved"] - before
+            if stopped:
+                report["stopped"] = stopped
+                break
+    if us_ready and not us.get("reason") and not (us["looked_up"] or us["not_saved"] or us["stopped"]):
+        us["reason"] = "NOTHING_DUE" if not us_queue and not state["fx_asked"] else "NO_ROOM_THIS_PASS"
+    _remember_backoff(stopped, tuple(s for s in (uk_service, state["us_service"]) if s is not None), clock())
     return report
 
 
@@ -480,8 +616,13 @@ async def auto_pass(pool: Any, settings: Any, actor: Any, *, service: Any = None
                 and getattr(settings, "ebay_marketplace_id", None) == "EBAY_GB"):
             report = {"reason": "CREDENTIALS_REQUIRED", "looked_up": 0}
         else:
-            report = await asyncio.wait_for(_both(pool, settings, actor, service, us_service, fx_provider, clock),
-                                            timeout=AUTO_TIMEOUT_SECONDS)
+            waiting = _backing_off(clock())
+            if waiting:
+                report = {"reason": "PROVIDER_BACKOFF", "provider": waiting, "looked_up": 0,
+                          "until": _backoff["until"].isoformat()}
+            else:
+                report = await asyncio.wait_for(_pass(pool, settings, actor, service, us_service, fx_provider, clock),
+                                                timeout=AUTO_TIMEOUT_SECONDS)
         log.warning("BOOK_ASKING_AUTO %s", json.dumps(report, sort_keys=True))
         return report
     except asyncio.CancelledError:

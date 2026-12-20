@@ -730,7 +730,10 @@ class BookListingContextService:
             await self.ledger()
         except LedgerRefused as exc:
             raise ContextUnavailable(
-                "DAILY_CALL_LIMIT" if exc.code in ("DAILY_BROWSE_BUDGET_EXHAUSTED", "HELD_FOR_ASKED_FOR")
+                # The new lines' own 500-call day being spent is the day's limit, not a ledger fault
+                # (20 Dec 2026: the book pass logged it as CALL_LEDGER_UNAVAILABLE).
+                "DAILY_CALL_LIMIT" if exc.code in ("DAILY_BROWSE_BUDGET_EXHAUSTED", "HELD_FOR_ASKED_FOR",
+                                                   "NEW_LINES_DAILY_CAP")
                 else "CALL_LEDGER_UNAVAILABLE") from None
 
     async def _provider_failure(self, error: EbayApiError):

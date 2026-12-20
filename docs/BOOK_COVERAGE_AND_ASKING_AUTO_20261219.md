@@ -130,3 +130,29 @@ build that route for comics and manga."
 retry asks nothing again, day's calls used up, unsaveable answer, provider failure, database
 failure (earlier saves kept), bulk hold, no credentials, hidden rows kept apart, changed edition,
 two mappings, strict reading of the source reply, failed batch keeps earlier answers.
+
+## 20 Dec 2026: eBay US was never asked (fixed in code, not yet deployed)
+
+Measured read only at 02:45 UTC: 239 asking rows, all `EBAY_GB` (204 `NO_EXACT_LISTINGS`, 35
+`AVAILABLE`), none `EBAY_US`, with both switches on. 387 visible books, 374 look-up ready (13 single
+issues have no ISBN), 135 never looked up.
+
+- **Cause.** The pass ran the UK queue first, up to the 60-edition bound, and gave eBay US what was
+  left of that bound. While more than 60 UK editions were due, that was nothing: the US step got
+  `limit=0` and reported `NOTHING_DUE` with 59 (19 Dec 18:57) and 159 (20 Dec 00:09) editions
+  waiting. The next pass then spent the rest of the book line's own 500-call day on the UK
+  (500 `BOOK_ASKING_PRICE_V1` calls between 00:06 and 00:19 UTC on 20 Dec, about 4.3 calls an
+  edition) and every later pass stopped on `DAILY_CALL_LIMIT`, which skips the US step. So US was
+  starved until the whole UK queue was drained. The 500-call cap is the books' own (no other job
+  shares it), the ECB rate was never fetched and no US call was made.
+- **Fix.** One pass, one 60-look-up bound and one 500-call day for both markets: an edition whose
+  UK look-up has just found no exact listing is asked on eBay US straight away, in the same pass;
+  editions the UK found nothing for earlier wait in a US queue that takes turns with the UK queue
+  (one each, stock first). A provider refusal (429, access, outage) is remembered between passes
+  for eBay's own wait (Retry-After, else an hour for a 429), so the next passes ask neither market.
+  A US save that matches no waiting UK row changes nothing and is not counted. The book line's own
+  cap being spent now reads `DAILY_CALL_LIMIT`, not `CALL_LEDGER_UNAVAILABLE`. No rule changed:
+  exact ISBN, three sellers, item price only, ECB rate, fail closed. No migration.
+- **Pace.** About 115 look-ups a day (500 calls at about 4.3 each). Left: 135 UK look-ups (each
+  usually followed by a US one) plus 204 US look-ups: roughly 450 look-ups, four to five days.
+- **Tests:** `tests/test_book_asking_us_turns.py` (14).
