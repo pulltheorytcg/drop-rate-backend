@@ -1,7 +1,7 @@
 ## 20 December 2026 — Scan versions: every version of the suggested number is offered, with bigger pictures (branch `claude/cool-davinci-te9axd`; no migration, no switch)
 
 - **Owner's test again, by his own Right/Wrong taps (65 One Piece scans, read only):** 42 Right, 22 Wrong, 1 not tapped. This replaces the earlier "36 exact, 10 other row" count, which only looked at catalogue rows.
-- **The 22 Wrong:** 19 had the suggested number on more than one candidate. 13 ended on a card with the suggested number (another version); 3 were another card (Luffy OP05-119 for P-041, a Japanese Garp, Kaido read as OP17-085); 6 have no confirmed card.
+- **The 22 Wrong:** 19 had the suggested number on more than one candidate. 11 ended on a card with the suggested number (another version); 2 were another card (Luffy OP05-119 for P-041, a Japanese Garp); 9 have no confirmed card.
 - **Fault:** versions of the suggested number were only offered when their score was within 0.06 of the first (unless the engine raised its tie flag). In 8 of the 22 that left a version out: Kaido OP17-063 Alternate Art was 13th at 0.69 and he searched for it; the P-104 and OP07-119 parallels likewise. The scores do not separate versions of one number (seven Teach OP09-093 printings all at 0.95).
 - **Fix:** `scanner-flow.js` `tiedPrintings` no longer drops a version for its score: every candidate with the suggested number is a tile (still at most 12, still the engine's order, still nothing chosen for the seller). Sheet tiles are 96 x 134 (were 70 x 98).
 - **Effect on right answers:** 16 of the 42 Right scans also had a version left out, so those will show more tiles and, on the save list, version tiles in place of the single Add.
