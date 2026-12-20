@@ -1,13 +1,15 @@
 name: Railway pre-deploy parity
 # Railway's pre-deploy runs `python -m compileall -q backend && PYTHONPATH=backend
 # pytest` inside the production service before every deploy; if it fails or runs
-# past 300 seconds the deploy is FAILED and the old version keeps serving. That
+# past its time limit the deploy is FAILED and the old version keeps serving. That
 # happened 20 times between 25 Oct and 2 Dec 2026 while every GitHub check was
 # green, because Railway differs from the other jobs here:
 #   - only requirements.txt is installed (not requirements-dev.txt);
 #   - there is no git;
 #   - about 140 production variables are set (tests/conftest.py now removes them);
-#   - the whole step has 300 seconds.
+#   - the whole step has a time limit (the service's preDeployTimeoutSeconds: 600 since
+#     December 2026, read from the live service config on 20 Dec; pre-deploys of 342 s and
+#     432 s completed and deployed on 19-20 Dec). Keep the limit below equal to that setting.
 # This job runs the same command under those conditions, with harmless stand-ins
 # for the production variables, so a merge that would fail on Railway fails here.
 on:
@@ -32,7 +34,7 @@ permissions:
 jobs:
   predeploy:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -62,4 +64,4 @@ jobs:
           DROP_RATE_CATALOGUE_BULK_HOLD: 'true'
           BASE44_MARKET_API_URL: https://unreachable.invalid
           MARKET_API_KEY: parity-not-a-key
-        run: timeout 300 bash -c 'python -m compileall -q backend && PYTHONPATH=backend pytest'
+        run: timeout 600 bash -c 'python -m compileall -q backend && PYTHONPATH=backend pytest'
