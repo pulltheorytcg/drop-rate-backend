@@ -372,6 +372,9 @@ def _view(record, digest):
                 "print_run": int(print_run) if re.fullmatch(r"[1-9][0-9]{0,6}", print_run) else None})
             result["football_parallels_path"] = ("/api/v1/catalogue-browser/football-parallels?key="
                                                  + record["key"]) if record.get("key") else None
+            # CardSight pictures and prices for the card being viewed (switches default off).
+            from .football_cardsight_live import decorate_view
+            decorate_view(result)
         result["reference_scope"] = "PARTIAL_CHECKLIST_REFERENCE"
     if record["system_code"] == "FIGURES":
         result["language"] = None
