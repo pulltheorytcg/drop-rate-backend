@@ -1,3 +1,14 @@
+## 20 December 2026 — Football: duplicate parallel pages, line names, non-UK hide (all behind switches)
+
+- **Live before this entry:** PR #1674 merged (`96f7e247`), migration `20261220120000` applied through the gate, CardSight football pictures switched on 15:09 UTC (tiles and details); football prices displayed since 14:40 UTC (260 printings, at least three UK sellers each).
+- **Owner (20 Dec):** "fix duplicates and hide non-UK product".
+- **Duplicates (`football_parallel_links.py`, `TCG_FOOTBALL_CHECKLIST_PARALLEL_LINKING_ENABLED`):** parallel pages that the import left as separate rows attach to their parent card as parallel entries; unsure pages stay as rows; no card is lost; observations are mapped at read time, never rewritten. Read-only replay on 59 lines: 63,009 rows to 38,941.
+- **Line names (`TCG_FOOTBALL_SWEEP_LINE_ALIASES_ENABLED`):** source misspellings corrected for the eBay search and line check; "Panini Prizm World Cup" titles now match the FIFA Prizm World Cup line. Card number, player, parallel, print run, season and sticker rules unchanged.
+- **Non-UK hide (migration `20261220130000_football_line_hides.sql`, `football_line_hides.py`, `TCG_FOOTBALL_CHECKLIST_LINE_HIDES_ENABLED`):** MLS, K League, NWSL, Copa America and Panini Instant (20 lines, 12,049 rows). Nothing deleted; restore per line. Hidden lines leave publishing, the sweep, the price job and the coverage denominator.
+- **Job-side path (no login needed):** `TCG_FOOTBALL_CHECKLIST_DRY_RUN_LOG_ENABLED` logs both dry runs; `TCG_FOOTBALL_CHECKLIST_LINE_HIDES_APPLY_ENABLED` records the approved hide list as the maintenance actor.
+- **Default change:** seasons held over budget stay held when space frees up unless `TCG_FOOTBALL_CHECKLIST_HELD_SEASONS_REENTRY_ENABLED` is on (owner decision pending).
+- **Not done:** migration not applied and no switch on at merge; dry run on the full staged data not yet read.
+
 ## 20 December 2026 — R7c switched on in shadow; founders page button to build the scanner's picture indexes (branch `claude/cool-davinci-te9axd`; no migration)
 
 - **Owner (20 Dec):** "turn on the R7c switches and build the picture indexes", then "Add index button".
