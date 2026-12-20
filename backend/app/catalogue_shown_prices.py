@@ -46,10 +46,23 @@ log = logging.getLogger(__name__)
 
 SETTING = "TCG_SQL_VALUE_SORT_ENABLED"
 LIFE = timedelta(days=2)                 # a stored figure older than this is not used
-REFRESH_EVERY = timedelta(hours=12)      # a new sweep starts this long after the last complete one
+# 20 Dec 2026: the first production sweep (19 Dec 19:17 UTC) was not followed by another for
+# over seven hours: a new sweep waited 12 hours unless one of four weekly/daily guide jobs had
+# finished, so hourly eBay asking prices, Drop Rate estimates and CardTrader exact-link guides
+# never made one due. A sweep is now due every REFRESH_EVERY at the latest, and as soon as any
+# price feed the browse rows read has finished since the last sweep began (at most once per
+# MIN_GAP). Both can be tuned without a deploy (minutes; clamped).
+REFRESH_EVERY = timedelta(hours=3)       # a new sweep starts this long after the last one began
+MIN_GAP = timedelta(hours=1)             # a price-triggered sweep waits this long after the last one began
+REFRESH_SETTING = "TCG_SQL_VALUE_SORT_REFRESH_MINUTES"
+MIN_GAP_SETTING = "TCG_SQL_VALUE_SORT_MIN_GAP_MINUTES"
+PAUSE_SETTING = "TCG_SQL_VALUE_SORT_BATCH_PAUSE_MS"
+BATCH_PAUSE_MS = 50                      # a short yield to other database work between batches
 BATCH = 200                              # rows read, decorated and written per transaction
 PASS_ROWS = 100_000                      # rows per pass; a longer sweep resumes on the next pass
 RETRY_AFTER = timedelta(hours=1)         # a failed pass is retried (from its cursor) after this
+LOCK_ID = 847220141                      # one sweep at a time across processes (overlapping deploys)
+_LOCAL = asyncio.Lock()                  # ...and within this process
 NOBODY = UUID(int=0)                     # owner for the fill's reads: no inventory, no owned counts
 NOT_TCG = ("SPORTS_CARDS", "FIGURES", "MARVEL_COMICS", "DC_COMICS", "OTHER_COMICS", "MANGA")
 _ON = {"1", "true", "yes", "on"}
@@ -57,6 +70,30 @@ _ON = {"1", "true", "yes", "on"}
 
 def enabled() -> bool:
     return os.getenv(SETTING, "false").strip().lower() in _ON
+
+
+def _minutes(setting: str, default: timedelta, low: int, high: int) -> timedelta:
+    try:
+        value = int(os.getenv(setting, "").strip())
+    except ValueError:
+        return default
+    return timedelta(minutes=min(max(value, low), high))
+
+
+def refresh_every() -> timedelta:
+    return _minutes(REFRESH_SETTING, REFRESH_EVERY, 60, 12 * 60)
+
+
+def min_gap() -> timedelta:
+    return min(_minutes(MIN_GAP_SETTING, MIN_GAP, 15, 12 * 60), refresh_every())
+
+
+def _batch_pause() -> float:
+    try:
+        value = int(os.getenv(PAUSE_SETTING, "").strip())
+    except ValueError:
+        value = BATCH_PAUSE_MS
+    return min(max(value, 0), 2000) / 1000
 
 
 def _estimates_display() -> bool:
@@ -459,19 +496,51 @@ def _report(value) -> dict:
     return json.loads(value) if isinstance(value, str) else dict(value or {})
 
 
-# The daily price jobs whose completion makes a new sweep due (catalogue_maintenance.daily_pass).
-PRICES_DONE_SQL = """select max(finished_at) from tcg.catalogue_job_runs
- where status='COMPLETE' and job in ('REFERENCE_PRICES','SEALED_REFERENCE_PRICES','CARDMARKET_VALUES','CATALOGUE_VALUES')"""
+# The price feeds whose finished runs make a new sweep due: every receipt of a job that can change
+# a figure a browse row of this table shows. Each is read on its own (a missing table or column
+# only drops that feed) and the latest finish wins.
+PRICES_DONE_SQLS = (
+    # Daily and hourly guide, value, model and exact-link jobs (catalogue_maintenance.daily_pass).
+    ("JOBS", """select max(finished_at) from tcg.catalogue_job_runs
+ where status in ('COMPLETE','INCOMPLETE') and job in ('REFERENCE_PRICES','SEALED_REFERENCE_PRICES',
+ 'CARDMARKET_VALUES','CATALOGUE_VALUES','DROP_RATE_DAILY_MODEL','ONE_PIECE_OFFICIAL_BASE_GUIDES',
+ 'CARDTRADER_EXPANSION_GUIDES','POKEWALLET_PRICES','POKEWALLET_DBS_PRICES','POKEWALLET_POKEMON_PRICES')"""),
+    # Drop Rate estimates (drop_rate_estimates.recompute).
+    ("ESTIMATES", """select max(finished_at) from tcg.drop_rate_estimate_runs
+ where status in ('COMPLETE','PARTIAL')"""),
+    # UK eBay asking prices (reference_asking_schedule): only runs that asked eBay anything.
+    ("ASKING", """select max(finished_at) from tcg.reference_asking_runs
+ where status in ('COMPLETE','INCOMPLETE') and requests>0"""),
+)
+PRICES_DONE_SQL = PRICES_DONE_SQLS[0][1]   # kept for callers of the previous name
+
+
+def _new(now) -> dict:
+    return {"sweep_id": uuid4(), "cursor": "", "sweep_started_at": now, "done": 0}
+
+
+def _when(value) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, str) and value:
+        try:
+            return _when(datetime.fromisoformat(value.replace("Z", "+00:00")))
+        except ValueError:
+            return None
+    return None
 
 
 def plan(latest, now, prices_at=None) -> dict | None:
     """What this pass does: continue an unfinished sweep, start a new one, or nothing.
 
-    A new sweep starts 12 hours after the last one, or as soon as a daily price job has finished
-    since the last one started.
+    Driven only by the stored receipts, so a restart changes nothing: the first pass after a boot
+    starts a sweep when the last one began more than ``refresh_every()`` ago. Otherwise a new sweep
+    starts as soon as a price feed has finished since the last sweep began (at most once per
+    ``min_gap()``), or when the estimate display switch differs from the one the last sweep used.
+    A failed pass is resumed from its cursor after ``RETRY_AFTER``.
     """
     if latest is None:
-        return {"sweep_id": uuid4(), "cursor": "", "sweep_started_at": now, "done": 0}
+        return _new(now)
     report = _report(latest["report"])
     if report.get("failure") and latest["started_at"] > now - RETRY_AFTER:
         return None
@@ -479,9 +548,31 @@ def plan(latest, now, prices_at=None) -> dict | None:
         return {"sweep_id": UUID(str(latest["sweep_id"])), "cursor": report["cursor"],
                 "sweep_started_at": report.get("sweep_started_at") or latest["started_at"],
                 "done": int(report.get("rows_done") or 0)}
-    if latest["started_at"] <= now - REFRESH_EVERY or (prices_at is not None and prices_at > latest["started_at"]):
-        return {"sweep_id": uuid4(), "cursor": "", "sweep_started_at": now, "done": 0}
+    began = min(_when(report.get("sweep_started_at")) or latest["started_at"], latest["started_at"])
+    if began <= now - refresh_every():
+        return _new(now)
+    if prices_at is not None and prices_at > began and latest["started_at"] <= now - min_gap():
+        return _new(now)
+    if "estimates_display" in report and report["estimates_display"] is not _estimates_display():
+        return _new(now)
     return None
+
+
+def why_not(latest, now, prices_at=None) -> str:
+    """A short reason for the log when ``plan`` returns None."""
+    if latest is None:
+        return "NONE"
+    report = _report(latest["report"])
+    if report.get("failure") and latest["started_at"] > now - RETRY_AFTER:
+        return "FAILED_RECENTLY"
+    if prices_at is not None and latest["started_at"] > now - min_gap():
+        return "MIN_GAP"
+    return "CURRENT"
+
+
+def stale(latest_complete_finished, now) -> bool:
+    """The stored order is no longer used (or will not be within the hour): older than its life."""
+    return latest_complete_finished is None or latest_complete_finished <= now - LIFE + timedelta(hours=1)
 
 
 def _shown_row(identity, row, now) -> dict:
@@ -507,47 +598,130 @@ async def compute_batch(connection, identities, *, now) -> list[dict]:
     return [_shown_row(identity, by_key.get(identity["key"]), now) for identity in identities]
 
 
+async def _prices_at(connection):
+    """The latest finish of any price feed, or None. A feed that cannot be read is skipped."""
+    latest = None
+    for name, sql in PRICES_DONE_SQLS:
+        try:
+            async with connection.transaction():   # a missing table must not poison the others
+                value = _when(await connection.fetchval(sql))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.warning("CATALOGUE_SHOWN_PRICES_FEED_UNREADABLE feed=%s type=%s", name, type(exc).__name__)
+            continue
+        if value is not None and (latest is None or value > latest):
+            latest = value
+    return latest
+
+
+async def _state(pool, actor, request):
+    """(migrated, latest receipt, latest price-feed finish, last complete sweep's finish). Cheap."""
+    from .access_control import require_platform_admin
+    from .db import user_connection
+    async with user_connection(pool, actor, request, readonly_snapshot=True) as connection:
+        await require_platform_admin(connection)
+        if not await connection.fetchval(TABLE_SQL):
+            return False, None, None, None
+        latest = await connection.fetchrow(LATEST_SQL)
+        complete = await connection.fetchrow(READY_SQL)
+        prices_at = await _prices_at(connection)
+    return True, latest, prices_at, (complete["finished_at"] if complete else None)
+
+
 async def _population(pool, actor, request):
+    """Every browse row of the library: read only when a pass is due (one large read)."""
     from .access_control import require_platform_admin
     from .catalogue_browser import SOURCE_CTE
     from .db import user_connection
     async with user_connection(pool, actor, request, readonly_snapshot=True) as connection:
         await require_platform_admin(connection)
-        if not await connection.fetchval(TABLE_SQL):
-            return None, None, None
-        latest = await connection.fetchrow(LATEST_SQL)
-        prices_at = await connection.fetchval(PRICES_DONE_SQL)
         # The whole library once per pass: hash joins, as catalogue_r2_live.fetch_current does.
         await connection.execute("set local enable_nestloop=off; set local enable_mergejoin=off; set local jit=off")
-        rows = [dict(r) for r in await connection.fetch(SOURCE_CTE + POPULATION_SQL_TAIL, NOBODY, list(NOT_TCG))]
-    return latest, prices_at, rows
+        return [dict(r) for r in await connection.fetch(SOURCE_CTE + POPULATION_SQL_TAIL, NOBODY, list(NOT_TCG))]
+
+
+_last_skip_log: dict[str, datetime] = {}
+
+
+def _note_skip(reason: str, now: datetime, **fields) -> None:
+    """Say why no sweep ran, at most once an hour per reason (the worker checks every 5 minutes)."""
+    previous = _last_skip_log.get(reason)
+    if previous is not None and now - previous < timedelta(hours=1):
+        return
+    _last_skip_log[reason] = now
+    log.info("CATALOGUE_SHOWN_PRICES_SKIPPED reason=%s %s", reason,
+             " ".join(f"{k}={v}" for k, v in sorted(fields.items())))
 
 
 async def sweep_pass(pool, actor: UUID, *, now: datetime | None = None, batch: int = BATCH,
                      pass_rows: int | None = None, force: bool = False) -> dict | None:
-    """One pass of the fill. Off, not due, or the migration missing: None. Never raises."""
+    """One pass of the fill. Off, not due, busy elsewhere, or the migration missing: None. Never raises.
+
+    Single flight: one pass per process (an asyncio lock) and one across processes (a Postgres
+    advisory lock, so overlapping deployments never sweep together). A pass that finds either
+    held returns at once.
+    """
     if not enabled():
         return None
+    if _LOCAL.locked():
+        _note_skip("BUSY", now or datetime.now(timezone.utc))
+        return None
+    async with _LOCAL:
+        try:
+            from .job_database import lock_session
+            async with lock_session(pool) as lock:
+                if not await lock.fetchval("select pg_try_advisory_lock($1)", LOCK_ID):
+                    _note_skip("LOCKED", now or datetime.now(timezone.utc))
+                    return None
+                try:
+                    return await _sweep(pool, actor, now=now, batch=batch, pass_rows=pass_rows, force=force)
+                finally:
+                    await lock.execute("select pg_advisory_unlock($1)", LOCK_ID)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.error("CATALOGUE_SHOWN_PRICES_PASS_FAILED type=%s", type(exc).__name__)
+            return None
+
+
+async def _sweep(pool, actor: UUID, *, now, batch, pass_rows, force) -> dict | None:
     from .access_control import require_platform_admin
     from .db import user_connection
     now = now or datetime.now(timezone.utc)
     run_id, started = uuid4(), datetime.now(timezone.utc)
     pass_rows = pass_rows or int(os.getenv("TCG_SQL_VALUE_SORT_PASS_ROWS", PASS_ROWS))
     try:
-        latest, prices_at, population = await _population(pool, actor, f"catalogue-shown-prices-read:{run_id}")
+        migrated, latest, prices_at, complete_at = await _state(pool, actor, f"catalogue-shown-prices-due:{run_id}")
     except asyncio.CancelledError:
         raise
     except Exception as exc:
         log.error("CATALOGUE_SHOWN_PRICES_READ_FAILED type=%s", type(exc).__name__)
         return None
-    if population is None:
+    if not migrated:
         log.error("CATALOGUE_SHOWN_PRICES_MIGRATION_MISSING")
         return None
+    if stale(complete_at, now):
+        # The page falls back to the previous (slower) value order once the stored one is past its life.
+        log.error("CATALOGUE_SHOWN_PRICES_STALE last_complete=%s", complete_at.isoformat() if complete_at else None)
     step = plan(latest, now, prices_at)
     if step is None and force:
-        step = {"sweep_id": uuid4(), "cursor": "", "sweep_started_at": now, "done": 0}
+        step = _new(now)
     if step is None:
+        _note_skip(why_not(latest, now, prices_at), now,
+                   last_started=latest["started_at"].isoformat() if latest else None,
+                   prices_at=prices_at.isoformat() if prices_at else None)
         return None
+    try:
+        population = await _population(pool, actor, f"catalogue-shown-prices-read:{run_id}")
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        log.error("CATALOGUE_SHOWN_PRICES_READ_FAILED type=%s", type(exc).__name__)
+        return None
+    log.info("CATALOGUE_SHOWN_PRICES_STARTED sweep=%s cursor_set=%s rows=%s",
+             step["sweep_id"], bool(step["cursor"]), len(population))
+    pause = _batch_pause()
     todo = [row for row in population if row["key"] > step["cursor"]]
     this_pass = todo[:pass_rows]
     cursor, written, priced, failure = step["cursor"], 0, 0, None
@@ -571,6 +745,8 @@ async def sweep_pass(pool, actor: UUID, *, now: datetime | None = None, batch: i
             if row["shown_value_minor"] is not None:
                 priced += 1
                 sources[row["shown_source"]] = sources.get(row["shown_source"], 0) + 1
+        if pause and start + batch < len(this_pass):
+            await asyncio.sleep(pause)
     finished = failure is None and len(this_pass) == len(todo)
     if finished:
         try:

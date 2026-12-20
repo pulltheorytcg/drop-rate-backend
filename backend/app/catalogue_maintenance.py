@@ -1038,14 +1038,8 @@ async def daily_pass(pool,settings):
                 # Retry only the cheap, read-only coverage receipt when the
                 # source refresh succeeded but the final summary timed out.
                 await record_coverage_safely(pool,actor)
-            # 19 Dec 2026: the figure each library browse row shows, stored for "highest value
-            # first" (catalogue_shown_prices.py), after the day's price jobs. Off unless
-            # TCG_SQL_VALUE_SORT_ENABLED; every 12 hours by its receipt; never raises into this pass.
-            try:
-                from .catalogue_shown_prices import sweep_pass as catalogue_shown_prices_pass
-                await catalogue_shown_prices_pass(pool,actor)  # its own clock: this runs after long jobs
-            except Exception as exc:
-                log.error('CATALOGUE_SHOWN_PRICES_PASS_FAILED %s',type(exc).__name__)
+            # The stored "price shown" sweep (catalogue_shown_prices.py) runs from run_loop, right
+            # after this pass, under its own lock: an early return or a failure here cannot skip it.
         finally:await lock.execute('select pg_advisory_unlock($1)',847220092)
 
 
@@ -1162,6 +1156,18 @@ async def shopify_pass(pool,settings):
         finally:await lock.execute('select pg_advisory_unlock($1)',847220093)
 
 
+async def shown_prices_pass(pool,settings):
+    """The catalogue shown-price sweep (TCG_SQL_VALUE_SORT_ENABLED). Never raises, except cancellation."""
+    if not getattr(settings,'catalogue_maintenance_actor_user_id',None):return None
+    try:
+        from .catalogue_shown_prices import sweep_pass
+        return await sweep_pass(pool,UUID(str(settings.catalogue_maintenance_actor_user_id)))
+    except asyncio.CancelledError:raise
+    except Exception as exc:
+        log.error('CATALOGUE_SHOWN_PRICES_PASS_FAILED %s',type(exc).__name__)
+        return None
+
+
 async def run_loop(pool,settings,*,shopify=False,wakeup=None):
     last_archive_window_checked = None
     next_r2_archive_check = 0.0
@@ -1172,6 +1178,7 @@ async def run_loop(pool,settings,*,shopify=False,wakeup=None):
     next_market_publication_check = 0.0
     next_value_expiry_check = 0.0
     next_psa_cache_purge = 0.0
+    shown_prices_checked = False
     while True:
         # Clear BEFORE scanning: an approval during a pass must cause another
         # pass, not disappear into a subsequent clear/sleep race.
@@ -1233,6 +1240,10 @@ async def run_loop(pool,settings,*,shopify=False,wakeup=None):
                     else:
                         log.info('CATALOGUE_ARCHIVE_BACKLOG_CURRENT %s',
                                  json.dumps(report, sort_keys=True))
+        if not shopify and not shown_prices_checked:
+            # After a boot: a stale stored order is refreshed before the (possibly long) first pass.
+            shown_prices_checked = True
+            await shown_prices_pass(pool,settings)
         try:await (shopify_pass if shopify else daily_pass)(pool,settings)
         except asyncio.CancelledError:raise
         except Exception as exc:
@@ -1246,6 +1257,11 @@ async def run_loop(pool,settings,*,shopify=False,wakeup=None):
                         f"{trace.tb_frame.f_code.co_name}:{trace.tb_lineno}") if trace else "unknown"
             log.error('Catalogue maintenance job=%s failed type=%s location=%s',
                       'SHOPIFY' if shopify else 'DAILY',type(exc).__name__,location)
+        if not shopify:
+            # 19 Dec 2026, rescheduled 20 Dec: the figure each library browse row shows, stored
+            # for "highest value first". Straight after the price jobs of the pass above, whether
+            # or not that pass finished; due by its receipts (catalogue_shown_prices.plan).
+            await shown_prices_pass(pool,settings)
         # Private, immutable source evidence follows the existing pricing jobs.
         # No new provider requests, database job labels or import writes. Content
         # addresses make overlapping deployments/retries safe to reuse.

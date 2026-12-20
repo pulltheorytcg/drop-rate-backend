@@ -83,3 +83,33 @@ R2 must be separately eligible for that use, and the provenance/right status
 must not be misrepresented. Publisher permissions/terms or other lawful grounds
 should be assessed before any mass ingest. A future takedown workflow must
 stop delivery if an approved source is revoked.
+
+## Provider failures (20 Dec 2026)
+
+Incident: 19 Dec 2026 21:05:35–21:05:58 UTC, seven `502` answers (45-byte
+`{"detail":"Reference artwork could not load"}`) for three TCGdex printings,
+30th Celebration Mew `30th-B`, `30th-G`, `30th-R`. TCGdex has no file for them
+(`high.webp` and `low.webp` both `404`); every other probed 30th/me06 picture
+loads. The app answered every upstream "not found" with `502`, fetched TCGdex
+again on every view, and logged nothing.
+
+`catalogue_artwork.browse_reference_image` (used by
+`/catalogue-browser/reference-image` and the owner collection's reference
+picture) now answers by cause:
+
+| Provider result | Answer | Remembered | Retried at once |
+|---|---|---|---|
+| 404/410, wrong type, oversize, undecodable, too small, redirect off the allowlist | `404` (tile keeps its placeholder) | 30 min | no |
+| 5xx, connection error | `502` + `Retry-After` | 30 s | once, after 0.25 s |
+| timeout | `502` + `Retry-After` | 30 s | no |
+| 401/403/451 (refused) | `502` + `Retry-After` | 5 min | no |
+| 429 | `502` + `Retry-After` (its own, 30 s–5 min) | same | no |
+| proxy in-flight cap | `502`, `Retry-After: 2` | no | no |
+
+Each provider fetch that fails logs one `CATALOGUE_REFERENCE_IMAGE_UNAVAILABLE`
+warning (kind, status, host, provider, system, provider id, size; never the
+URL). The allowlist, redirect checks and size/type limits are unchanged; no
+other printing's picture is ever substituted. Batch and mirror jobs that call
+`reference_image_bytes` directly are not short-circuited by the memory.
+A picture the provider does not have needs a permitted source for that exact
+printing (e.g. the TCGCSV/TCGplayer fill, which today only looks at blank rows).

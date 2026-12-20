@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import html
 import json
@@ -102,6 +102,10 @@ class CrawlError(RuntimeError):
 
 class CrawlBlocked(CrawlError):
     """The site refused or challenged us. The run stops; nothing is retried."""
+
+
+class RequestBudgetReached(CrawlError):
+    """This run's own request budget is used up. Our limit, not the site's: never a block."""
 
 
 class RobotsDisallowed(CrawlError):
@@ -234,7 +238,7 @@ class PoliteFetcher:
         if parts.scheme != "https" or parts.hostname != HOST or parts.username or parts.port not in (None, 443):
             raise RobotsDisallowed("Only https://" + HOST + " may be fetched")
         if self.max_requests is not None and self.requests >= self.max_requests:
-            raise CrawlBlocked("Request budget for this run reached")
+            raise RequestBudgetReached("Request budget for this run reached")
         await self._wait_turn()
         self.requests += 1
         headers = {"User-Agent": USER_AGENT, "Accept": "text/html,text/plain"}
@@ -1069,6 +1073,8 @@ async def crawl(fetcher: PoliteFetcher, store, *, dry_run: bool = True,
         report.status = "COMPLETE" if not report.sets_failed and not report.failures else "INCOMPLETE"
     except _Stop as stop:
         report.status, report.stop_reason = "INCOMPLETE", stop.reason
+    except RequestBudgetReached:
+        report.status, report.stop_reason = "INCOMPLETE", "DAILY_REQUEST_CEILING"
     except (CrawlBlocked, RobotsDisallowed) as exc:
         report.status, report.blocked = "FAILED", True
         report.stop_reason = _reason(exc)
@@ -1338,6 +1344,40 @@ from tcg.reference_sync_runs
 where source=$1 and started_at >= date_trunc('day', now())
 """
 
+# Block back-off (20 Dec 2026). The site answered with a challenge page at the same point on
+# 17, 18, 19 and 20 Dec; stopping only "for today" sent the job back into the block every
+# night. Owner rule: a block is never worked around. After a block the crawl now rests
+# 1, 2, 4, 8, 16 then 30 days (doubling per block in a row, from the last block). Only runs
+# that asked the site count (publish-only receipts ask nothing), and a run that stopped on our
+# own request budget is not a block. Publishing what is already staged carries on meanwhile.
+BLOCK_BACKOFF_FIRST_DAYS = 1
+BLOCK_BACKOFF_MAX_DAYS = 30
+BLOCK_HISTORY_SQL = """
+select started_at, coalesce((report->>'blocked')::boolean,false)
+       and coalesce(report->>'stop_reason','') not like '%Request budget for this run reached%' as blocked
+from tcg.reference_sync_runs
+where source=$1 and coalesce((report->>'requests')::integer,0)>0
+order by started_at desc limit 12
+"""
+
+
+def block_backoff(history, now: datetime) -> tuple[int, datetime | None]:
+    """``(blocks in a row, crawl allowed again at)`` from the newest crawl receipts first.
+
+    No block in the newest receipt means no back-off: ``(0, None)``.
+    """
+    streak, last = 0, None
+    for row in history:
+        if not row["blocked"]:
+            break
+        streak += 1
+        last = last or row["started_at"]
+    if not streak:
+        return 0, None
+    days = min(BLOCK_BACKOFF_MAX_DAYS, BLOCK_BACKOFF_FIRST_DAYS * 2 ** (streak - 1))
+    until = last + timedelta(days=days)
+    return streak, (until if until > now else None)
+
 
 async def _migration_ready(connection) -> bool:
     return bool(await connection.fetchval(
@@ -1346,7 +1386,7 @@ async def _migration_ready(connection) -> bool:
 
 async def run_job_once(pool, actor, *, client: httpx.AsyncClient | None = None, store=None,
                        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-                       publish=publish_staged) -> dict:
+                       publish=publish_staged, now: datetime | None = None) -> dict:
     """One pass: crawl within today's remaining requests, then publish newly complete seasons."""
     from .database_capacity import operator_bulk_hold_requested
     from .job_database import lock_session
@@ -1358,9 +1398,15 @@ async def run_job_once(pool, actor, *, client: httpx.AsyncClient | None = None, 
         if not await _migration_ready(connection):
             return {"status": "MIGRATION_MISSING"}
         today = await connection.fetchrow(TODAY_SQL, PROVIDER)
-    if today["blocked"]:
-        return {"status": "STOPPED_FOR_TODAY", "reason": "blocked earlier today"}
+        history = await connection.fetch(BLOCK_HISTORY_SQL, PROVIDER)
+    blocks, resting_until = block_backoff(history, now or datetime.now(timezone.utc))
     remaining = daily_request_ceiling() - int(today["used"])
+    if resting_until is not None or today["blocked"]:
+        # The site refused us: it is not asked again until the back-off ends. Nothing staged is
+        # lost; publishing below needs no request to the site.
+        remaining = 0
+    backoff = ({"blocks_in_a_row": blocks, "crawl_resumes_at": resting_until.isoformat()}
+               if resting_until is not None else None)
     async with lock_session(pool) as lock:
         if not await lock.fetchval("select pg_try_advisory_lock($1)", JOB_LOCK):
             return {"status": "ALREADY_RUNNING"}
@@ -1393,8 +1439,13 @@ async def run_job_once(pool, actor, *, client: httpx.AsyncClient | None = None, 
                 log.error("FOOTBALL_CHECKLIST_PUBLISH_FAILED %s", published["reason"])
             if published is not None:
                 await _record_publish(store, report, run_id, published)
-            return {"status": "RAN", "crawl": report.as_dict() if report else {"status": "DAILY_REQUEST_CEILING"},
-                    "published": published}
+            if report is None and (backoff or today["blocked"]):
+                crawl_state = {"status": "BLOCKED_BACKOFF", **(backoff or {"reason": "blocked earlier today"})}
+                if published is None:
+                    return {"status": "BLOCKED_BACKOFF", "crawl": crawl_state}
+            else:
+                crawl_state = report.as_dict() if report else {"status": "DAILY_REQUEST_CEILING"}
+            return {"status": "RAN", "crawl": crawl_state, "published": published}
         finally:
             await lock.execute("select pg_advisory_unlock($1)", JOB_LOCK)
 

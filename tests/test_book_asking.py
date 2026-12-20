@@ -121,7 +121,7 @@ def auto(monkeypatch):
         monkeypatch.setattr(asking, "require_platform_admin", AsyncMock())
         monkeypatch.setattr(asking, "operator_bulk_hold_requested", lambda: False)
         monkeypatch.setenv(asking.AUTO_FLAG, "true")
-        asking._auto_unconcluded.clear()
+        asking._auto_unconcluded.clear(); asking._backoff.update(until=None, reason=None)
         return db
     yield start
     asking._auto_unconcluded.clear()
