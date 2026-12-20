@@ -546,7 +546,7 @@ def test_nothing_is_written_except_the_cache_functions():
 def test_never_reaches_prices_on_file_sort_coverage_evidence_settlement_or_listings():
     app_dir = ROOT / "backend/app"
     allowed = {"football_cardsight_live.py", "football_cardsight_api.py", "r2_first_service.py", "main.py",
-               "owner_inventory.py"}
+               "owner_inventory.py", "football_checklist_api.py"}
     for path in app_dir.rglob("*.py"):
         if path.name in allowed:
             continue
@@ -554,6 +554,11 @@ def test_never_reaches_prices_on_file_sort_coverage_evidence_settlement_or_listi
     # owner_inventory uses it only in the collection/item reference picture, never a listing picture.
     owner = (app_dir / "owner_inventory.py").read_text(encoding="utf-8")
     assert owner.count("football_cardsight") == 3   # the config read, the item picture (import + comment)
+    # football_checklist_api uses it only inside the reference-picture fallback (a display route).
+    checklist_api = (app_dir / "football_checklist_api.py").read_text(encoding="utf-8")
+    start = checklist_api.index("async def cardsight_fallback(")
+    body = checklist_api[start:checklist_api.index("\nasync def ", start + 1)]
+    assert checklist_api.count("football_cardsight") == body.count("football_cardsight") == 2
     assert "football_cardsight" not in (app_dir / "stock_listing_image.py").read_text(encoding="utf-8")
 
 
@@ -596,3 +601,83 @@ def test_browser_shows_the_figure_only_and_tiles_follow_the_grid_switch():
     for word in ("CardSight", "eBay", "checked", "Updated", "Date", "basis", "estimate"):
         assert word not in block, word
     assert 'row.reference_image_detail_only===true&&cls!=="dr-browse-detail-image"' in js
+
+
+# The old football picture route falls back to CardSight when the checklist's own picture cannot
+# be served (production 20 Dec 2026: 23 tile requests, 23 x 404, CardSight never asked, because a
+# row that names a checklist picture kept that path).
+def _fallback_setup(monkeypatch, *, pictures=True, grid=True, record=True):
+    import asyncio as _asyncio
+    from contextlib import asynccontextmanager
+    from fastapi import Response
+    from app import football_cardsight_api as api
+    from app import football_checklist_api as fca
+    from app import football_cardsight_live as live_mod
+
+    calls = []
+
+    async def no_copy(*_a, **_k):
+        return None
+
+    @asynccontextmanager
+    async def connection(*_a, **_k):
+        yield object()
+
+    async def _record(_connection, key):
+        return {"provider": live_mod.PROVIDER, "key": key} if record else None
+
+    async def picture_for(_connection, rec, **_k):
+        calls.append(rec["key"])
+        return Response(b"jpeg", media_type="image/jpeg")
+
+    monkeypatch.setattr(fca, "copy_picture", no_copy)
+    monkeypatch.setattr(fca, "user_connection", connection)
+    monkeypatch.setattr(api, "_record", _record)
+    monkeypatch.setattr(api, "picture_for", picture_for)
+    monkeypatch.setattr(live_mod.LiveConfig, "from_env", classmethod(
+        lambda cls: cls(pictures=pictures, grid_pictures=pictures and grid, api_key="k")))
+
+    class Req:
+        class app:
+            class state:
+                db_pool = None
+
+        class state:
+            request_id = "r"
+
+    class User:
+        user_id = "u"
+
+    def ask(size):
+        from app import football_checklist as fc
+        return _asyncio.run(fca.reference_picture_response(
+            Req, User, provider=fc.PROVIDER, system_code=fc.SYSTEM_CODE, language=fc.LANGUAGE,
+            key="x:" + "a" * 64, size=size))
+    return ask, calls
+
+
+def test_old_picture_route_falls_back_to_cardsight_for_tiles_and_details(monkeypatch):
+    ask, calls = _fallback_setup(monkeypatch)
+    assert ask("grid").body == b"jpeg" and ask("detail").body == b"jpeg"
+    assert len(calls) == 2
+
+
+def test_old_picture_route_fallback_obeys_the_switches(monkeypatch):
+    import pytest
+    ask, calls = _fallback_setup(monkeypatch, pictures=False)
+    with pytest.raises(Exception) as caught:
+        ask("detail")
+    assert getattr(caught.value, "status_code", None) == 404 and calls == []
+    ask, calls = _fallback_setup(monkeypatch, grid=False)
+    with pytest.raises(Exception) as caught:
+        ask("grid")
+    assert getattr(caught.value, "status_code", None) == 404 and calls == []
+    assert ask("detail").body == b"jpeg"
+
+
+def test_old_picture_route_fallback_is_a_404_for_a_key_that_is_not_our_card(monkeypatch):
+    import pytest
+    ask, calls = _fallback_setup(monkeypatch, record=False)
+    with pytest.raises(Exception) as caught:
+        ask("detail")
+    assert getattr(caught.value, "status_code", None) == 404 and calls == []

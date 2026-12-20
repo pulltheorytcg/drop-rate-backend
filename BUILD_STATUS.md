@@ -1,3 +1,11 @@
+## 20 December 2026 — Football pictures: the old picture route falls back to CardSight
+
+- **Live before this entry:** PR #1676 merged (`09c964d7`), migration `20261220130000` applied, hides recorded (20 lines, 12,049 rows) and parallel linking on; football republished 16:18 UTC as generation 3 with 71,912 records (was 130,378). CardSight US-based prices stay off (owner, 20 Dec).
+- **Fault (owner report, test account, 17:00 UTC):** football tiles showed no pictures. 23 requests to `/catalogue-browser/reference-image` answered 404 and CardSight was never asked: a row whose checklist names a picture kept the old path, and that picture cannot be copied (source blocked), so the CardSight path was never offered.
+- **Fix:** `football_checklist_api.reference_picture_response` asks CardSight for exactly that card when no checklist copy can be served, under the same switches (tiles need the grid switch). Three tests.
+- **Not done:** the same gap on the owner inventory list for linked copies whose checklist picture is named but not copied.
+
+## 20 December 2026 — R7c shadow for every account's scans, behind its own switch (branch `claude/cool-davinci-te9axd`; no migration)
 ## 20 December 2026 — R7c shadow for every account's scans, behind its own switch, now ON (PR #1678, merged and deployed; no migration)
 
 - **Owner (20 Dec):** "every seller account should be there, whatever information we're able to get to build our own scanner out and improve it helps".

@@ -220,6 +220,21 @@ async def exact_linked_picture(connection, catalogue_id) -> dict | None:
     return (await linked_pictures(connection, [catalogue_id])).get(catalogue_id)
 
 
+async def cardsight_fallback(request: Request, user: AuthenticatedUser, key: str, size: str) -> Response | None:
+    """CardSight's picture for a checklist card whose own picture could not be served, or None when
+    the switches are off (tiles need the grid switch) or the key is not one of our cards."""
+    from . import football_cardsight_api as live_api
+    from . import football_cardsight_live as live
+    config = live.LiveConfig.from_env()
+    if not (config.pictures and config.api_key) or (size == "grid" and not config.grid_pictures):
+        return None
+    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
+        record = await live_api._record(connection, key)
+        if record is None:
+            return None
+        return await live_api.picture_for(connection, record)
+
+
 async def reference_picture_response(request: Request, user: AuthenticatedUser, *, provider: str,
                                      system_code: str, language: str, key: str, size: str) -> Response:
     if (provider, system_code, language) != (fc.PROVIDER, fc.SYSTEM_CODE, fc.LANGUAGE):
@@ -227,6 +242,12 @@ async def reference_picture_response(request: Request, user: AuthenticatedUser, 
     data = await copy_picture(request.app.state.db_pool, user.user_id, request.state.request_id, key,
                               fetch=size == "detail")
     if data is None:
+        # No copy of the checklist's own picture (the source has none we may fetch, or it is
+        # blocked): CardSight's picture of exactly this card, if that switch is on. Its misses
+        # stay a 404 and its passing faults a 502 with Retry-After, as on its own route.
+        live = await cardsight_fallback(request, user, key, size)
+        if live is not None:
+            return live
         raise HTTPException(404, "Reference artwork not available")
     return Response(data, media_type="image/webp", headers={
         "Content-Disposition": "inline", "Cache-Control": "private, max-age=604800",
