@@ -34,12 +34,12 @@ WALK_LIMIT = 400_000
 NARROW = "Choose a set or narrow the search before browsing further"
 
 KEYED_SQL = """-- R2_FIRST_VALUE_ORDER_KEYED: one page of the given keys, by shown guide value
-select k.key,g.market_value_minor
+select k.key,{value} as market_value_minor
 from unnest($1::text[]) with ordinality as k(key,ord)
 left join tcg.r2_first_cardmarket_guides g
   on g.reference_key=k.key and g.source_manifest_sha256=any($2::text[])
- and g.""" + SHOWN_GUIDE_RULE.replace(" and ", " and g.") + """
-order by (g.market_value_minor is null),g.market_value_minor {direction},k.ord
+ and g.""" + SHOWN_GUIDE_RULE.replace(" and ", " and g.") + """{football}
+order by ({value} is null),{value} {direction},k.ord
 limit $3 offset $4"""
 
 WALK_SQL = """-- R2_FIRST_VALUE_ORDER_WALK: the next guides in value order, per game through the value index
@@ -48,22 +48,36 @@ from unnest($1::text[]) as s(code) cross join lateral (
   select reference_key,system_code,market_value_minor from tcg.r2_first_cardmarket_guides
   where system_code=s.code and source_manifest_sha256=any($2::text[])
     and """ + SHOWN_GUIDE_RULE + """{after}
-  order by market_value_minor {direction},reference_key {direction} limit $3) g
-order by g.market_value_minor {direction},g.reference_key {direction} limit $3"""
+  order by market_value_minor {direction},reference_key {direction} limit $3) g{football}
+order by market_value_minor {direction},reference_key {direction} limit $3"""
 
 
 def enabled() -> bool:
     return os.getenv("TCG_R2_VALUE_SORT_ENABLED", "false").lower() in {"true", "1"}
 
 
+def _football() -> bool:
+    # Football checklist rows rank by their own printing's figure (football_prices.py) exactly
+    # when the page would show it: the display switch decides both, and only once its table exists.
+    from . import football_prices
+    return football_prices.display_enabled() and football_prices._READY.get("prices") is True
+
+
 def keyed_sql(descending: bool) -> str:
-    return KEYED_SQL.format(direction="desc" if descending else "asc")
+    from . import football_prices
+    football = _football()
+    return KEYED_SQL.format(direction="desc" if descending else "asc",
+                            value="coalesce(g.market_value_minor,f.price_gbp_minor)" if football else "g.market_value_minor",
+                            football=football_prices.keyed_join() if football else "")
 
 
 def walk_sql(descending: bool, *, resume: bool) -> str:
+    from . import football_prices
+    direction = "desc" if descending else "asc"
     after = ("\n    and (market_value_minor,reference_key)" + ("<" if descending else ">")
              + "($4::bigint,$5::text)") if resume else ""
-    return WALK_SQL.format(direction="desc" if descending else "asc", after=after)
+    football = football_prices.walk_union(direction, after) if _football() else ""
+    return WALK_SQL.format(direction=direction, after=after, football=football)
 
 
 async def page(connection, snapshots, *, filters, descending, limit, offset, view, name_page):
@@ -79,6 +93,9 @@ async def page(connection, snapshots, *, filters, descending, limit, offset, vie
     if not total or offset >= total:
         return result
     ready = await _ready(connection)
+    from . import football_prices
+    if football_prices.display_enabled():
+        await football_prices._ready(connection)
     manifests = sorted({s.manifest_digest for s in snapshots})
     if total <= KEY_LIMIT:
         def collect():

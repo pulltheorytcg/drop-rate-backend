@@ -563,6 +563,9 @@ async def list_inventory(
         await add_shared_reference_values(connection, items)
         # Founder inventory: a Drop Rate estimate beside an empty value, labelled on that screen.
         await add_to_inventory_items(connection, items)
+        # Football copies: their printing's figure, display only (TCG_FOOTBALL_PRICES_DISPLAY_ENABLED).
+        from .football_prices import add_to_held_items
+        await add_to_held_items(connection, items)
         # English words for Japanese cards (19 Dec 2026; english_display, switch off by default).
         items = await english_display.overlay(connection, items)
         return jsonable_encoder(

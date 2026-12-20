@@ -730,6 +730,9 @@ async def browse(connection, *, owner_id, q="", system_code="", language="", cat
         # Funko Pop! rows read from UK eBay listings: their own asking price (switch, default off).
         from .figure_market import attach_prices
         await attach_prices(connection, page["items"])
+        # Football checklist rows: their own printing's figure from UK listings (switch, default off).
+        from . import football_prices
+        await football_prices.attach_prices(connection, page["items"])
         # Yu-Gi-Oh! pictures copied into our storage (YGOPRODeck forbids linking).
         from .yugioh_pictures import attach_pictures
         await attach_pictures(page["items"])

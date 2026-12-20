@@ -387,20 +387,52 @@ def _season_rank(season: str) -> tuple[int, int]:
     return (int(match.group(1)), 1 if match.group(2) else 0) if match else (0, 0)
 
 
+# 20 Dec 2026 (football_prices.py): a football price lives three days (the card asking life), but a
+# line rested seven days after a full sweep, so a priced card showed its figure at most 3 days in 7.
+# With TCG_FOOTBALL_SWEEP_KEEP_PRICED_FRESH on (default off), a line that has proved productive
+# (FRESH_MIN_SEEN+ listings read, at least 1 match in FRESH_ONE_IN) is due again after FRESH_RESWEEP,
+# ahead of never-swept lines and most productive first, so its prices stay current. Same calls, same
+# share, same cards-first floor; matching unchanged.
+FRESH_SETTING = "TCG_FOOTBALL_SWEEP_KEEP_PRICED_FRESH"
+FRESH_RESWEEP = timedelta(hours=60)
+FRESH_MIN_SEEN = 1_000
+FRESH_ONE_IN = 20
+
+
+def keep_fresh_enabled() -> bool:
+    import os
+    return os.getenv(FRESH_SETTING, "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def productive(known: Mapping[str, Any]) -> bool:
+    seen, matched = int(known.get("listings_seen") or 0), int(known.get("listings_matched") or 0)
+    return seen >= FRESH_MIN_SEEN and matched * FRESH_ONE_IN >= seen
+
+
 def plan_lines(line_keys: Iterable[tuple[str, str]], state: Mapping[tuple[str, str], Mapping[str, Any]],
-               now: datetime, *, demand: Iterable[tuple[str, str]] = ()) -> list[tuple[str, str]]:
+               now: datetime, *, demand: Iterable[tuple[str, str]] = (), keep_fresh: bool = False) -> list[tuple[str, str]]:
     """Lines due a sweep, in order: lines with held or wanted cards (``demand``), a sweep already
     part-way through, lines never swept, then the longest since its last full sweep. Newest season
-    first inside each group. A line swept in full in the last seven days is not due."""
+    first inside each group. A line swept in full in the last seven days is not due.
+
+    ``keep_fresh``: a productive line (``productive``) is due after ``FRESH_RESWEEP`` and comes
+    after part-way sweeps and before never-swept lines, the highest share of matches first."""
     wanted = set(demand)
     due = []
     for key in set(line_keys):
         known = state.get(key) or {}
         offset, completed = int(known.get("next_offset") or 0), known.get("last_completed_at")
-        if not offset and completed is not None and now - completed < RESWEEP_AFTER:
+        fresh = keep_fresh and completed is not None and productive(known)
+        rest = FRESH_RESWEEP if fresh else RESWEEP_AFTER
+        if not offset and completed is not None and now - completed < rest:
             continue
-        group = 0 if key in wanted else 1 if offset else 2 if completed is None else 3
         age = -(now - completed).total_seconds() if completed is not None else 0
+        if fresh and not offset and key not in wanted:
+            group = 1.5
+            # Most matches per listing read first (an exact fraction, so the order is stable).
+            age = -int(known.get("listings_matched") or 0) * 1_000_000 // max(1, int(known.get("listings_seen") or 1))
+        else:
+            group = 0 if key in wanted else 1 if offset else 2 if completed is None else 3
         year, split = _season_rank(key[0])
         due.append(((group, age, -year, -split, key[1]), key))
     return [key for _, key in sorted(due)]
@@ -611,7 +643,7 @@ async def run_once(pool, actor, settings, *, client=None, stage=None, clock=_now
     seasons = {season: known for season, known in (await stage.seasons_state()).items()
                if known.get("status") == "PUBLISHED"}
     keys = [(season, slug) for season, known in seasons.items() for slug in known.get("line_slugs") or []]
-    order = plan_lines(keys, state, now)
+    order = plan_lines(keys, state, now, keep_fresh=keep_fresh_enabled())
     if not order:
         return {"status": "NOTHING_DUE"}
     # One season's staged lines per pass (a season is at most a few dozen lines).

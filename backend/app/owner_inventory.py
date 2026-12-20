@@ -405,6 +405,9 @@ async def details(inventory_id: UUID, request: Request,
         await add_shared_reference_values(connection, [item])
         # Display only (TCG_DROP_RATE_ESTIMATES_DISPLAY_ENABLED): never a sell or listing prefill.
         await add_to_inventory_items(connection, [item])
+        # Football copies: their printing's figure, display only (TCG_FOOTBALL_PRICES_DISPLAY_ENABLED).
+        from .football_prices import add_to_held_items
+        await add_to_held_items(connection, [item])
         await add_grading_checks(connection, [item], getattr(request.app.state, "settings", None))
         copies = await connection.fetch(COPIES_SQL, inventory_id, access["owner_id"])
     item["seller_approval_available"] = sealed_seller_candidate(item)

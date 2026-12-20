@@ -32,6 +32,20 @@ def paged_enabled() -> bool:
     return os.getenv("TCG_COLLECTIBLE_PAGED_BROWSE_ENABLED", "false").lower() in {"true", "1"}
 
 
+def football_value_sort(system_code, requested_sort, whole_line) -> str | None:
+    """The whole football checklist by value (football_prices, 20 Dec 2026), or None.
+
+    Only with the football display and the file value order both on: priced checklist rows come
+    first by their own printing's figure, unpriced rows follow in name order (one walk of the
+    price index, then the name page). Off: the whole-line list stays paged in name order.
+    """
+    from . import football_prices, r2_first_value_sort
+    if (system_code == "SPORTS_CARDS" and whole_line and requested_sort in ("value_desc", "value_asc")
+            and football_prices.display_enabled() and r2_first_value_sort.enabled()):
+        return requested_sort
+    return None
+
+
 async def _paged(connection, browser, canonical, *, reference_options, sort, q, limit, offset,
                  slab_search, slab):
     """One page of [verified canonical records, then the checklist in its own index order].
@@ -100,12 +114,21 @@ async def browse_collectibles(connection, *, owner_id, q="", system_code="", lan
             product_type=product_type, owned=owned, sort=sort, limit=MAX_MERGED_ROWS, offset=0,
             **group_options)
         canonical = [dict(row) for row in await catalogue_r2_live.fetch(connection, query, params, None)]
-        page = await _paged(connection, browser, canonical, reference_options=dict(
-                owner_id=owner_id, q=q, system_code=system_code, language=language,
-                category=expected_category, set_id=set_id, provider=provider,
-                product_type=product_type, owned=owned, sort=sort, **group_options),
-            sort=sort, q=q, limit=limit, offset=offset, slab_search=slab_search,
-            slab=dict(card_name=slab_name, card_number=slab_number, set_name=slab_set))
+        reference_sort = football_value_sort(system_code, requested_sort, whole_line) or sort
+        paged_options = dict(sort=sort, q=q, limit=limit, offset=offset, slab_search=slab_search,
+                             slab=dict(card_name=slab_name, card_number=slab_number, set_name=slab_set))
+        reference_options = dict(owner_id=owner_id, q=q, system_code=system_code, language=language,
+                                 category=expected_category, set_id=set_id, provider=provider,
+                                 product_type=product_type, owned=owned, **group_options)
+        try:
+            page = await _paged(connection, browser, canonical,
+                                reference_options={**reference_options, "sort": reference_sort}, **paged_options)
+        except HTTPException as exc:
+            if reference_sort == sort or exc.status_code != 422:
+                raise
+            # More priced football rows than one exclusion list holds: name order, as before.
+            page = await _paged(connection, browser, canonical,
+                                reference_options={**reference_options, "sort": sort}, **paged_options)
         if page is not None:
             return page
     if owned != "owned":
