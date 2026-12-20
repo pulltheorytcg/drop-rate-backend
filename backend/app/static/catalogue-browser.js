@@ -564,8 +564,22 @@ window.DropRateCatalogue = (() => {
       } catch(error){if(this.active()&&revision===this.revision){status.textContent=this.rows.length?'Showing recently loaded results. Refresh failed; try again shortly.':error.message;this.hasMore=false;if(!more&&!this.rows.length)this.find(".dr-browse-content").replaceChildren(button("Try again",()=>this.load()));}}
       finally{if(revision===this.revision)this.loading=false;}
     }
+    // A football card with no price on file: one figure for the card being viewed, asked only when
+    // its details open (football_cardsight_api.py). The figure only: no source, no date
+    // (docs/PRICING_RULES.md). "Regional context:" unless the owner has ruled it a value.
+    footballLivePrice(content,row) {
+      const path=row.football_live_price_path;
+      if(typeof path!=="string"||!/^\/api\/v1\/catalogue-browser\/football-live-price\?key=x:[a-f0-9]{64}$/.test(path)||/\d/.test(marketPrice(row)))return;
+      const value=content.querySelector(".dr-browse-detail-value");
+      this.client.request(path).then(reply=>{
+        if(!value?.isConnected||reply?.status!=="READY"||!Number.isSafeInteger(reply.price_minor)||reply.price_minor<=0)return;
+        value.textContent=(reply.display==="VALUE"?"":"Regional context: ")+money(reply.price_minor);
+        content.querySelector(".dr-browse-no-value-note")?.remove();
+      }).catch(()=>{});
+    }
     renderMarketDetails(content,row) {
       content.replaceChildren(node("strong","dr-browse-detail-value",marketPrice(row)));
+      this.footballLivePrice(content,row);
       const sales = regionalSales(row);
       if (sales.length) {
         for (const quote of sales) content.append(node("p","dr-browse-reference-note",
@@ -600,7 +614,7 @@ window.DropRateCatalogue = (() => {
       const evidence=node("details","dr-browse-extra dr-browse-price-details");evidence.append(node("summary","","About this value"));content.append(evidence);
       // Owner decisions 19 Dec 2026: no note here says where a value came from, that it is an
       // estimate, or when it was checked. The copy basis and each finish's figure stay.
-      if(!/\d/.test(marketPrice(row)))evidence.append(node("p","dr-browse-reference-note","No value is available for this exact product yet. This does not mean the card is worth £0."));
+      if(!/\d/.test(marketPrice(row)))evidence.append(node("p","dr-browse-reference-note dr-browse-no-value-note","No value is available for this exact product yet. This does not mean the card is worth £0."));
       const basis=unsupportedMarketSource(row)?"":plainBasis(row.basis_condition);
       if(basis)evidence.append(node("small","","Price basis: "+basis));
       for(const quote of row.market_quotes||[]){
@@ -700,7 +714,12 @@ window.DropRateCatalogue = (() => {
       // rather than a generic "unavailable"; card lines keep their own wording.
       const noLinePicture=row.system_code==="SPORTS_CARDS"||row.system_code==="FIGURES"||row.product_type==="FIGURE";
       const unavailable=noLinePicture?"No official picture for this line yet":"Image unavailable";
-      const referencePath=row.reference_image_path?.startsWith('/api/v1/catalogue-browser/reference-image?')?row.reference_image_path+(cls==="dr-browse-detail-image"?"":"&size=grid"):null;
+      // Football pictures from CardSight come through our own route (football_cardsight_api.py);
+      // a tile asks only when it scrolls into view, and only with the grid switch on.
+      const livePicture=/^\/api\/v1\/catalogue-browser\/football-live-picture\?key=x:[a-f0-9]{64}$/.test(row.reference_image_path||"");
+      const referencePath=(row.reference_image_path?.startsWith('/api/v1/catalogue-browser/reference-image?')||livePicture)
+        &&!(row.reference_image_detail_only===true&&cls!=="dr-browse-detail-image")
+        ?row.reference_image_path+(cls==="dr-browse-detail-image"?"":"&size=grid"):null;
       // A seller's own approved physical photo is available only via the
       // authenticated owner route. Never expose it as shared catalogue art.
       const ownerPhotoPath=typeof row.owner_inventory_image_path==="string" &&
