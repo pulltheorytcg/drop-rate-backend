@@ -1,3 +1,14 @@
+## 20 December 2026 — Browse: products with a picture come first in the default order (switch off until released)
+
+- **Owner (20 Dec):** products without a picture are not hidden; find their pictures, and lead the default order with what people want to see.
+- **Built:** `backend/app/browse_pictures.py`, switch `TCG_BROWSE_PICTURE_FIRST_ENABLED` (default off). When nobody chose an order and the default is the value order, rows that show a picture come first, then rows not yet measured, then rows with none; inside each group the order is as before (value, then unpriced by name).
+- **Untouched:** a chosen order, typed search, "in my collection", saved keys, set tiles, counts, direct links, add-to-collection, scan results. Nothing is removed or hidden.
+- **Stored state:** `tcg.catalogue_shown_prices.picture_rank` (migration `20261220200000`, column with default plus two indexes, RLS unchanged), filled by the shown-price sweep from the row the browser shows. The order stays as today until one complete sweep has recorded it.
+- **File catalogues:** Magic and Lorcana by stored picture id, Yu-Gi-Oh! by our stored copy list. Football counts as "not known" unless a verified checklist copy is held (0 today); the CardSight cache is not used for ordering (its table is marked never evidence).
+- **Known limits:** a whole-game file list orders its priced rows picture-first, its unpriced tail stays in name order; past 20,000 guides read without filling a page the page keeps today's order (`BROWSE_PICTURE_FIRST_WALK_LIMIT`); the SQL fallback order is not picture-first.
+- **Tests:** `tests/test_browse_pictures.py` (27; off is identical, grouping, paging without gaps or repeats, unknown never ranked as none, fail-open). Full pytest passed.
+- **Not done at this entry:** migration not applied, switch off. A demand ("most chased") score is proposed only: `tcg.card_demand_scores` exists but is thin (123 rows with views, 0 wants).
+
 ## 20 December 2026 — R7c shadow waits for a busy reader; a guessed number read is no longer stated as fact (branch `claude/cool-davinci-te9axd`; no migration, no switch)
 
 - **Owner's test (20 Dec, 19:13 to 19:23 UTC, test account, 65 One Piece scans, read only):** shadow answered 19 (17 by today's reader, 2 by R7c); 17 have a confirmation and all 17 agree (gate: 17 answered, 0 wrong, 188 needed). 35 were `READER_BUSY`, 10 `GAME_UNCERTAIN`, 1 has no record.
