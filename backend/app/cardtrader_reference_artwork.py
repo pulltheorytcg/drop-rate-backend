@@ -78,9 +78,16 @@ async def recover_reference_artwork(pool, actor, refs, blueprints, matches, *, l
     semaphore = asyncio.Semaphore(4)
 
     async def verify(candidate):
-        ref, blueprint_id, url = candidate
-        async with semaphore:
-            payload = await reference_image_bytes(url, max_bytes=2_000_000, timeout_seconds=8)
+        ref, blueprint_id, preview = candidate
+        from .cardtrader_pokemon_pictures import full_size_from_preview
+        payload = None
+        # The full upload of the same blueprint picture first (20 Dec 2026); the
+        # 180-pixel thumbnail when it does not download or fails the display check.
+        for url in dict.fromkeys(u for u in (full_size_from_preview(preview), preview) if u):
+            async with semaphore:
+                payload = await reference_image_bytes(url, max_bytes=2_000_000, timeout_seconds=8)
+            if payload is not None:
+                break
         if payload is None:
             return None
         evidence = {

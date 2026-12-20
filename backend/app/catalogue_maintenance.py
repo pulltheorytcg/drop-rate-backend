@@ -956,6 +956,14 @@ async def daily_pass(pool,settings):
                 await cardtrader_pokemon_daily_fill(pool,actor,settings)
             except Exception as exc:
                 log.error('CARDTRADER_POKEMON_PICTURES_FAILED %s',type(exc).__name__)
+            # Stored 180-pixel CardTrader thumbnails swapped for the full upload of the same
+            # blueprint (20 Dec 2026). Off unless TCG_CARDTRADER_PICTURE_FULL_SIZE_ENABLED;
+            # once a day by its receipt, 300 rows a pass; never stops the rest of this pass.
+            try:
+                from .cardtrader_pokemon_pictures import full_size_daily as cardtrader_full_size_daily
+                await cardtrader_full_size_daily(pool,actor)
+            except Exception as exc:
+                log.error('CARDTRADER_PICTURE_FULL_SIZE_FAILED %s',type(exc).__name__)
             # English display text for Japanese printings (owner decision 19 Dec 2026). Off unless
             # TCG_ENGLISH_DISPLAY_FILL_ENABLED; once a day by its receipt; never raises into this pass.
             try:
