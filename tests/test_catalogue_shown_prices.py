@@ -111,6 +111,7 @@ class World:
         self.table, self.runs, self.library, self.estimates = {}, [], {}, []
         self.migrated, self.calls, self.fail_upserts = True, [], set()
         self.upserts, self.prices_at = 0, None
+        self.feeds, self.broken_feeds, self.population_reads = {}, set(), 0
 
     def ready(self, *, now=None, estimates_display=False, rows=1, systems=("POKEMON_TCG",)):
         now = now or datetime.now(timezone.utc)
@@ -130,8 +131,11 @@ class Connection:
     async def fetchval(self, sql, *args):
         if sql == shown.TABLE_SQL:
             return self.world.migrated
-        if sql == shown.PRICES_DONE_SQL:
-            return self.world.prices_at
+        for name, feed_sql in shown.PRICES_DONE_SQLS:
+            if sql == feed_sql:
+                if name in self.world.broken_feeds:
+                    raise RuntimeError("relation does not exist")
+                return self.world.feeds.get(name, self.world.prices_at if name == "JOBS" else None)
         raise AssertionError(sql)
 
     async def fetchrow(self, sql, *args):
@@ -177,6 +181,7 @@ class Connection:
         if sql == shown.LINKED_PRINTINGS_SQL:
             return []
         if sql.endswith(shown.POPULATION_SQL_TAIL):
+            self.world.population_reads += 1
             return [{k: r[k] for k in ("key", "catalogue_id", "product_type", "system_code", "language", "set_id",
                                        "provider", "provider_id", "source_kind", "sort_name")}
                     for _, r in sorted(self.world.library.items())]
@@ -554,10 +559,35 @@ def job(monkeypatch, world):
     for name in ("add_reference_history", "add_asking_estimates", "add_uk_eu_estimates", "with_book_details",
                  "with_collectible_details", "attach_persisted_cardmarket_prices"):
         monkeypatch.setattr(browser, name, unchanged)
+    monkeypatch.setattr("app.job_database.lock_session", advisory_locks(world))
+    monkeypatch.setenv(shown.PAUSE_SETTING, "0")
+    shown._last_skip_log.clear()
 
     async def run(**options):
         return await shown.sweep_pass(object(), ACTOR, **options)
     return run
+
+
+def advisory_locks(world):
+    """pg_try_advisory_lock / pg_advisory_unlock shared by every 'process' of one database."""
+    world.locks = getattr(world, "locks", set())
+
+    class Handle:
+        async def fetchval(self, sql, key):
+            assert sql == "select pg_try_advisory_lock($1)"
+            if key in world.locks:
+                return False
+            world.locks.add(key)
+            return True
+
+        async def execute(self, sql, key):
+            assert sql == "select pg_advisory_unlock($1)"
+            world.locks.discard(key)
+
+    @asynccontextmanager
+    async def lock_session(pool, **options):
+        yield Handle()
+    return lock_session
 
 
 def library(world, values):
@@ -578,9 +608,12 @@ async def test_job_stores_the_shown_figure_once_and_is_idempotent(job, world, mo
     assert first["status"] == "COMPLETE" and first["report"]["sweep_complete"] is True
     assert first["report"]["rows"] == 3 and first["report"]["priced"] == 2
     assert table_state(world) == {rkey(0): (500, "VALUE"), rkey(1): (None, None), rkey(2): (120, "VALUE")}
-    assert await job(batch=2) is None                         # not due again for 12 hours...
+    assert await job(batch=2) is None                         # not due again for 3 hours...
     world.prices_at = datetime.now(timezone.utc) + timedelta(seconds=1)
-    after_prices = await job(batch=2)                         # ...unless a daily price job has finished since
+    assert await job(batch=2) is None                         # ...nor within an hour of the last sweep...
+    world.runs[-1]["started_at"] -= shown.MIN_GAP
+    world.runs[-1]["report"]["sweep_started_at"] = world.runs[-1]["started_at"].isoformat()
+    after_prices = await job(batch=2)                         # ...unless a price feed has finished since
     assert after_prices["status"] == "COMPLETE" and after_prices["report"]["sweep_complete"] is True
     world.prices_at = None
     again = await job(batch=2, force=True)
@@ -679,6 +712,7 @@ async def test_job_sql_runs_on_postgres(world, monkeypatch):
     for name in ("add_reference_history", "add_asking_estimates", "add_uk_eu_estimates", "with_book_details",
                  "with_collectible_details", "attach_persisted_cardmarket_prices"):
         monkeypatch.setattr(browser, name, unchanged)
+    monkeypatch.setattr("app.job_database.lock_session", advisory_locks(world))
     first = await shown.sweep_pass(object(), ACTOR, batch=2)
     assert first["status"] == "COMPLETE"
     rows = {r["key"]: r["shown_value_minor"] for r in await real.fetch("select key,shown_value_minor from tcg.catalogue_shown_prices")}
@@ -706,3 +740,220 @@ async def test_a_failed_row_read_keeps_the_previous_order(world, monkeypatch):
         return await original(self, sql, *args)
     monkeypatch.setattr(Connection, "fetch", broken)
     assert await read_page(connection) is None
+
+
+# ---- when the sweep runs (20 Dec 2026: one sweep in production, none after it) ----------------
+
+
+def backdate(world, by):
+    """Move the latest receipt (and its sweep start) back in time."""
+    run = world.runs[-1]
+    run["started_at"] -= by
+    run["finished_at"] -= by
+    run["report"]["sweep_started_at"] = run["started_at"].isoformat()
+
+
+@pytest.mark.asyncio
+async def test_a_restart_reruns_a_sweep_older_than_the_refresh_age_and_otherwise_reads_nothing(job, world):
+    library(world, [500, 120])
+    assert (await job())["report"]["sweep_complete"] is True
+    reads = world.population_reads
+    # A fresh process (receipts are the only memory) with a recent sweep and no new prices: nothing
+    # is due and the library is not read (the 5-minute check stays cheap).
+    shown._last_skip_log.clear()
+    assert await job() is None and world.population_reads == reads
+    # The process restarts more than the refresh age after the last sweep began: it sweeps at once.
+    backdate(world, shown.REFRESH_EVERY + timedelta(minutes=1))
+    shown._last_skip_log.clear()
+    again = await job()
+    assert again["status"] == "COMPLETE" and again["report"]["sweep_complete"] is True
+    assert world.population_reads == reads + 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("feed", ["JOBS", "ESTIMATES", "ASKING"])
+async def test_any_price_feed_finishing_after_the_last_sweep_makes_one_due(job, world, feed):
+    library(world, [500])
+    await job()
+    backdate(world, shown.MIN_GAP + timedelta(minutes=1))
+    assert await job() is None                                 # nothing new since: not due
+    world.feeds[feed] = world.runs[-1]["started_at"] - timedelta(minutes=5)
+    assert await job() is None                                 # finished before the sweep began
+    world.feeds[feed] = datetime.now(timezone.utc) - timedelta(minutes=2)
+    world.library[rkey(0)]["market_value_minor"] = 900
+    rerun = await job()
+    assert rerun["report"]["sweep_complete"] is True and table_state(world) == {rkey(0): (900, "VALUE")}
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_feed_is_skipped_and_the_others_still_count(job, world):
+    library(world, [500])
+    await job()
+    backdate(world, shown.MIN_GAP + timedelta(minutes=1))
+    world.broken_feeds = {"JOBS", "ESTIMATES"}
+    world.feeds["ASKING"] = datetime.now(timezone.utc)
+    assert (await job())["report"]["sweep_complete"] is True
+
+
+def test_plan_schedule_and_its_settings(monkeypatch):
+    now = datetime(2026, 12, 20, 3, 0, tzinfo=timezone.utc)
+
+    def receipt(age, **report):
+        return {"sweep_id": uuid4(), "started_at": now - age,
+                "report": {"sweep_complete": True, "cursor": rkey(9), "estimates_display": False, **report}}
+    assert shown.plan(None, now) is not None
+    assert shown.plan(receipt(timedelta(hours=2, minutes=59)), now) is None
+    assert shown.plan(receipt(timedelta(hours=3)), now) is not None
+    assert shown.plan(receipt(timedelta(minutes=30)), now, now - timedelta(minutes=1)) is None      # min gap
+    assert shown.plan(receipt(timedelta(minutes=61)), now, now - timedelta(minutes=1)) is not None
+    assert shown.plan(receipt(timedelta(minutes=61)), now, now - timedelta(minutes=70)) is None     # older prices
+    # The display switch changed since the last sweep: the stored order no longer applies; sweep.
+    assert shown.plan(receipt(timedelta(minutes=5), estimates_display=True), now) is not None
+    # An unfinished sweep resumes from its cursor; a failed one waits RETRY_AFTER first.
+    unfinished = receipt(timedelta(minutes=5), sweep_complete=False)
+    assert shown.plan(unfinished, now)["cursor"] == rkey(9)
+    assert shown.plan(receipt(timedelta(minutes=5), sweep_complete=False, failure="X"), now) is None
+    # The 12-hour receipt from production (19 Dec 19:17) is due at 22:17 now, not 07:17.
+    production = {"sweep_id": uuid4(), "started_at": datetime(2026, 12, 19, 19, 17, tzinfo=timezone.utc),
+                  "report": {"sweep_complete": True, "cursor": rkey(9), "estimates_display": False}}
+    assert shown.plan(production, datetime(2026, 12, 19, 22, 18, tzinfo=timezone.utc)) is not None
+    # Tunable in minutes, clamped to 1-12 hours (refresh) and 15 minutes to the refresh age (gap).
+    monkeypatch.setenv(shown.REFRESH_SETTING, "5")
+    assert shown.refresh_every() == timedelta(hours=1)
+    monkeypatch.setenv(shown.REFRESH_SETTING, "100000")
+    assert shown.refresh_every() == timedelta(hours=12)
+    monkeypatch.setenv(shown.REFRESH_SETTING, "not a number")
+    assert shown.refresh_every() == shown.REFRESH_EVERY
+    monkeypatch.setenv(shown.MIN_GAP_SETTING, "1")
+    assert shown.min_gap() == timedelta(minutes=15)
+    monkeypatch.setenv(shown.MIN_GAP_SETTING, "600")
+    assert shown.min_gap() == shown.REFRESH_EVERY
+
+
+@pytest.mark.asyncio
+async def test_concurrent_triggers_run_one_sweep(job, world, monkeypatch):
+    library(world, [500, 400, 300, 200])
+    original = shown.compute_batch
+    entered = asyncio.Event()
+
+    async def slow(connection, identities, *, now):
+        entered.set()
+        await asyncio.sleep(0.01)
+        return await original(connection, identities, now=now)
+    monkeypatch.setattr(shown, "compute_batch", slow)
+    first, second = await asyncio.gather(job(batch=1), job(batch=1))
+    assert sorted([first is None, second is None]) == [False, True]
+    assert len(world.runs) == 1 and world.population_reads == 1 and not world.locks
+
+
+@pytest.mark.asyncio
+async def test_another_process_holding_the_sweep_lock_means_this_one_does_nothing(job, world):
+    library(world, [500])
+    world.locks.add(shown.LOCK_ID)                              # an overlapping deployment is sweeping
+    assert await job() is None
+    assert not world.runs and not world.table and world.population_reads == 0
+    world.locks.clear()
+    assert (await job())["status"] == "COMPLETE" and not world.locks   # released after the pass
+
+
+@pytest.mark.asyncio
+async def test_a_failed_pass_keeps_every_previous_row_and_the_previous_order(job, world):
+    library(world, [10, 20, 30, 40, 50])
+    await job(batch=2)
+    before = dict(world.table)
+    backdate(world, shown.REFRESH_EVERY + timedelta(minutes=1))
+    for key in world.library:
+        world.library[key]["market_value_minor"] += 1
+    world.fail_upserts = {world.upserts + 2}                    # the second batch of the new sweep fails
+    seen = len(world.calls)
+    result = await job(batch=2)
+    assert result["status"] == "PARTIAL" and result["report"]["sweep_complete"] is False
+    assert shown.CLEAR_SQL not in world.calls[seen:]
+    assert set(world.table) == set(before)                      # nothing deleted on a partial pass
+    done = sorted(world.library)[:2]
+    assert {k: r["shown_value_minor"] for k, r in world.table.items()} == {
+        k: before[k]["shown_value_minor"] + (1 if k in done else 0) for k in before}
+    page, _ = await read_page(Connection(world))                # still served from the last complete sweep
+    assert len(page) == 5
+
+
+@pytest.mark.asyncio
+async def test_a_pass_killed_mid_sweep_restarts_cleanly_without_losing_rows(job, world, monkeypatch):
+    library(world, [10, 20, 30])
+    await job(batch=1)
+    backdate(world, shown.REFRESH_EVERY + timedelta(minutes=1))
+    original, calls = shown.compute_batch, []
+
+    async def killed(connection, identities, *, now):
+        calls.append(1)
+        if len(calls) == 2:
+            raise asyncio.CancelledError                         # the deploy stops the process
+        return await original(connection, identities, now=now)
+    monkeypatch.setattr(shown, "compute_batch", killed)
+    with pytest.raises(asyncio.CancelledError):
+        await job(batch=1)
+    assert len(world.table) == 3 and not world.locks and not shown._LOCAL.locked()
+    monkeypatch.setattr(shown, "compute_batch", original)
+    after = await job(batch=1)                                   # no receipt was written: due again
+    assert after["report"]["sweep_complete"] is True and len(world.table) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_stale_stored_order_is_reported_and_swept(job, world, caplog):
+    library(world, [500])
+    world.ready(now=datetime.now(timezone.utc) - shown.LIFE - timedelta(hours=1))
+    world.runs[-1]["report"]["sweep_started_at"] = world.runs[-1]["started_at"].isoformat()
+    assert await read_page(Connection(world)) is None            # past its life: previous order
+    with caplog.at_level("ERROR"):
+        result = await job()
+    assert "CATALOGUE_SHOWN_PRICES_STALE" in caplog.text
+    assert result["report"]["sweep_complete"] is True
+    assert await read_page(Connection(world)) is not None
+
+
+@pytest.mark.asyncio
+async def test_switch_off_takes_no_lock_and_reads_nothing(job, world, monkeypatch):
+    library(world, [1])
+    monkeypatch.setenv(shown.SETTING, "false")
+    assert await job() is None
+    assert not world.calls and not world.locks and world.population_reads == 0
+    from app import catalogue_maintenance as maintenance
+    settings = SimpleNamespace(catalogue_maintenance_actor_user_id=str(ACTOR))
+    assert await maintenance.shown_prices_pass(object(), settings) is None
+    assert not world.calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("daily", ["ok", "fails"])
+async def test_the_worker_sweeps_after_boot_and_after_every_daily_pass(monkeypatch, daily):
+    from app import catalogue_maintenance as maintenance
+    calls, sleeps = [], 0
+
+    async def daily_pass(*args):
+        calls.append("daily")
+        if daily == "fails":
+            raise RuntimeError("a long job failed")
+
+    async def sweep(pool, actor, **options):
+        calls.append("sweep")
+
+    async def sleep(delay):
+        nonlocal sleeps
+        sleeps += 1
+        if sleeps == 2:
+            raise asyncio.CancelledError
+    monkeypatch.setattr(maintenance, "daily_pass", daily_pass)
+    monkeypatch.setattr(maintenance, "archive_check_window", lambda now: None)
+    monkeypatch.setattr(shown, "sweep_pass", sweep)
+    monkeypatch.setattr(maintenance.asyncio, "sleep", sleep)
+    settings = SimpleNamespace(catalogue_maintenance_actor_user_id=str(ACTOR))
+    with pytest.raises(asyncio.CancelledError):
+        await maintenance.run_loop(object(), settings)
+    assert calls == ["sweep", "daily", "sweep", "daily", "sweep"]
+    # The Shopify loop never sweeps.
+    calls.clear()
+    sleeps = 0
+    monkeypatch.setattr(maintenance, "shopify_pass", daily_pass)
+    with pytest.raises(asyncio.CancelledError):
+        await maintenance.run_loop(object(), settings, shopify=True)
+    assert "sweep" not in calls
