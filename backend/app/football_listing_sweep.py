@@ -102,6 +102,82 @@ _GRADE = re.compile(r"\b(psa|bgs|sgc|cgc|ace|tag)\s*(10|[1-9](?:\.5)?)(?![\d.])"
 _NO_NUMBER = re.compile(r"\b(?:no\.?|number)\s*([A-Za-z]{0,4}-?\d{1,4}[A-Za-z]?)(?![\w/])", re.I)
 
 
+# 20 Dec 2026, behind TCG_FOOTBALL_SWEEP_LINE_ALIASES_ENABLED (default off):
+#  * sellers write the line's words in another order or drop a word ("Panini Prizm World Cup 2026"
+#    for "2026 Panini FIFA Prizm World Cup"): 15,661 live listings of that line, 0 matched, mostly
+#    LINE_NOT_WRITTEN. The LINE check alone accepts every significant word of the line in any
+#    order, less the small alias table below; card number, player, parallel, print run and season
+#    checks are unchanged. A longer sister line of the same season whose words are all written,
+#    or a product-family word the line does not have ("Chrome", "Monopoly"...), still refuses.
+#  * the source misspells some line names; the search query and the line check use the corrected
+#    name below (the slug stays the key: no id changes).
+ALIASES_SETTING = "TCG_FOOTBALL_SWEEP_LINE_ALIASES_ENABLED"
+# The source site's spelling -> the product's real name, by line slug (checked 20 Dec 2026 against
+# every staged line name; listed in docs/FOOTBALL_CHECKLIST_PARALLEL_LINKING_20261220.md).
+CORRECTED_LINE_NAMES = {
+    "topps-finest-uefa-club-competions": "Topps Finest UEFA Club Competitions",
+    "topps-chrome-uefa-womens-champioship-league": "Topps Chrome UEFA Womens Champions League",
+    "topps-chrome-uefa-womens-championship-league": "Topps Chrome UEFA Womens Champions League",
+    "donruss-elite-premeir-league": "Donruss Elite Premier League",
+    "panini-prizm-premeir-league": "Panini Prizm Premier League",
+    "panini-prizm-preimer-league": "Panini Prizm Premier League",
+    "topps-match-attack-101-road-to-uefa-nations-league-finals":
+        "Topps Match Attax 101 Road to UEFA Nations League Finals",
+}
+# Words a seller commonly leaves out of a line name, each with why it is safe to drop:
+#  * "fifa": the licence word on Panini's World Cup / FIFA lines ("Panini Prizm World Cup" is the
+#    same product as "Panini FIFA Prizm World Cup"); the competition words stay required.
+#  * the maker "panini" when the line names one of Panini's own trademarked brands (Prizm, Select,
+#    Mosaic, Donruss, Obsidian, Optic): no other maker sells a card under those names.
+# A word is only dropped while at least two required words remain.
+OPTIONAL_LINE_WORDS = frozenset({"fifa"})
+PANINI_BRANDS = frozenset({"prizm", "select", "mosaic", "donruss", "obsidian", "optic"})
+# Product-family words: a title naming one the line itself does not have is another product
+# ("Topps Chrome Premier League" is not "Topps Premier League"; "Prizm Monopoly" is not "Prizm").
+FAMILY_WORDS = frozenset({
+    "chrome", "sapphire", "finest", "prizm", "select", "mosaic", "optic", "merlin", "museum", "stadium",
+    "deco", "jade", "knockout", "monopoly", "obsidian", "immaculate", "eminence", "noir", "chronicles",
+    "revolution", "impeccable", "elite", "pristine", "tier", "dynasty", "superstar", "flashback",
+    "festival", "pearl", "midnight", "lineage", "carnaval", "renaissance", "absolute", "prestige",
+    "instant", "attax", "adrenalyn", "megacrack", "treasure", "heritage",
+})
+
+
+def aliases_enabled() -> bool:
+    import os
+    return os.getenv(ALIASES_SETTING, "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
+_LEADING_SEASON = re.compile(r"^\s*(?:19|20)\d{2}(?:-{1,2}\d{2})?\s+")
+
+
+def display_product_line(line: Mapping[str, Any]) -> str:
+    """The line's product name for the search and the line check: the corrected spelling, and
+    never a season the source left inside the name ("2022--23 Donruss Elite FIFA")."""
+    slug = str(line.get("line_slug") or "")
+    if slug in CORRECTED_LINE_NAMES:
+        return CORRECTED_LINE_NAMES[slug]
+    subsets = [s for s in line.get("subsets") or [] if isinstance(s, Mapping)]
+    product = next((str(s.get("product_line") or "") for s in subsets if s.get("product_line")), "")
+    return _LEADING_SEASON.sub("", " ".join(product.split()))
+
+
+def display_line_name(line: Mapping[str, Any]) -> str:
+    return f"{line.get('season')} {display_product_line(line)}"
+
+
+def required_line_words(product_line: str, manufacturer: str = "") -> frozenset[str]:
+    """The words a title must contain (any order) for the line check in alias mode."""
+    words = frozenset(_words(product_line, manufacturer) - IGNORED_WORDS)
+    required = set(words)
+    for word in ("panini", "fifa"):
+        if word not in required or (word == "panini" and not words & PANINI_BRANDS):
+            continue
+        if len(required - {word}) >= 2:
+            required.discard(word)
+    return frozenset(required)
+
+
 def enabled(settings) -> bool:
     return getattr(settings, SETTING, False) is True
 
@@ -130,22 +206,36 @@ _STATED = frozenset(_word(word) for word in PARALLEL_WORDS) | AUTO_WORDS | MEMOR
 class LineIndex:
     """Everything the matcher needs to know about one staged product line."""
 
-    def __init__(self, line: Mapping[str, Any], season_line_names: Iterable[str] = ()):
+    def __init__(self, line: Mapping[str, Any], season_line_names: Iterable[str] = (), *, aliases: bool = False):
         self.season = str(line["season"])
         self.line_slug = str(line["line_slug"])
         self.line_name = " ".join(str(line.get("line_name") or "").split())
         self.manufacturer = str(line.get("manufacturer") or "")
         self.years = _season_years(self.season.replace("--", "-"))
+        self.aliases = aliases
         subsets = [s for s in line.get("subsets") or [] if isinstance(s, Mapping)]
         product = next((str(s.get("product_line") or "") for s in subsets if s.get("product_line")), "")
-        self.product_line = " ".join(product.split())
+        self.source_product_line = " ".join(product.split())
+        self.product_line = display_product_line(line) if aliases else self.source_product_line
         self.phrase = _text(self.product_line)
-        self.line_words = _words(self.product_line, self.manufacturer)
+        self.source_phrase = _text(self.source_product_line)
+        self.line_words = _words(self.product_line, self.manufacturer) | (
+            _words(self.source_product_line) if aliases else set())
         # Longer sister lines of the same season whose name contains this one's.
         own = f" {self.phrase} "
+        season_line_names = list(season_line_names)
         self.longer_sisters = sorted({
             phrase for phrase in (_strip_season(_text(name)) for name in season_line_names)
             if phrase and phrase != self.phrase and own in f" {phrase} "})
+        self.required = required_line_words(self.product_line, self.manufacturer) if aliases else frozenset()
+        # Alias mode: other lines of the season whose required words include all of this line's
+        # (a longer sister) or are the same words (a twin: the title cannot tell them apart).
+        # Alias mode: every other line of the season whose required words are not all in this
+        # line's own (a longer sister, or a line beside it): a title that writes them all names
+        # that line too, so it is refused. A shorter line inside this one never refuses.
+        sisters = {required_line_words(_strip_season(_text(name))) for name in season_line_names} if aliases else set()
+        self.sister_required = sorted((words for words in sisters
+                                       if words and words != self.required and not words <= self.required), key=sorted)
         self.parallels: dict[int, list[dict]] = defaultdict(list)
         vocabulary = set(_STATED)
         for parallel in line.get("parallels") or []:
@@ -184,6 +274,10 @@ class LineIndex:
                     "is_memorabilia": card.get("is_memorabilia") is True})
                 self.card_count += 1
         self.vocabulary = vocabulary - IGNORED_WORDS
+        # The line's own parallel and subset words (not the shared colour list): a product-family
+        # word the title writes must be one of these or the line's name.
+        self.own_words = (vocabulary - _STATED) | {w for p in self.parallels.values() for e in p for w in e["words"]} \
+            | {w for cards in self.cards.values() for c in cards for w in c["subset_words"]}
         # A "player" that is really a club (team and badge cards) is named in every listing of
         # that club's players, so it can never be told apart by its name: such cards are not matched.
         teams = {_text(card["team"]) for cards in self.cards.values() for card in cards}
@@ -273,10 +367,15 @@ def match_listing(row: Mapping[str, Any], index: LineIndex, *, now: datetime):
     if not seasons and not (index.years[0] == index.years[1] and f" {index.years[0]} " in f" {title} "):
         return None, "SEASON_NOT_WRITTEN"
     padded = f" {title} "
-    if f" {index.phrase} " not in padded:
-        return None, "LINE_NOT_WRITTEN"
-    if any(f" {phrase} " in padded for phrase in index.longer_sisters):
-        return None, "SISTER_LINE"
+    if index.aliases:
+        reason = _line_check_alias(index, padded)
+        if reason:
+            return None, reason
+    else:
+        if f" {index.phrase} " not in padded:
+            return None, "LINE_NOT_WRITTEN"
+        if any(f" {phrase} " in padded for phrase in index.longer_sisters):
+            return None, "SISTER_LINE"
     grade, reason = _grade(row)
     if reason:
         return None, reason
@@ -324,6 +423,23 @@ def match_listing(row: Mapping[str, Any], index: LineIndex, *, now: datetime):
         "condition": str(row.get("condition"))[:60] if isinstance(row.get("condition"), str) else None,
         "price_gbp_minor": listing["price_gbp_minor"], "shipping_gbp_minor": listing["shipping_gbp_minor"],
         "match_basis": MATCH_BASIS}, None
+
+
+def _line_check_alias(index: LineIndex, padded: str) -> str | None:
+    """The LINE check in alias mode (only this check; everything after it is unchanged)."""
+    title_words = {_word(word) for word in padded.split()}
+    written = (f" {index.phrase} " in padded or (index.source_phrase and f" {index.source_phrase} " in padded)
+               or (len(index.required) >= 2 and index.required <= title_words))
+    if not written:
+        return "LINE_NOT_WRITTEN"
+    if any(f" {phrase} " in padded for phrase in index.longer_sisters):
+        return "SISTER_LINE"
+    if any(words <= title_words for words in index.sister_required):
+        return "SISTER_LINE"
+    foreign = (title_words & FAMILY_WORDS) - index.line_words - index.own_words
+    if foreign:
+        return "OTHER_PRODUCT_FAMILY"
+    return None
 
 
 def match_page(summaries: Iterable[Any], index: LineIndex, *, now: datetime):
@@ -596,6 +712,18 @@ def _now():
     return datetime.now(timezone.utc)
 
 
+async def _hidden(stage) -> set[tuple[str, str]]:
+    """Hidden lines while the hide switch is on. Unreadable with the switch on: StopPass (no call)."""
+    from . import football_line_hides as hides
+    if not hides.enabled():
+        return set()
+    reader = getattr(stage, "hidden_lines", None)
+    try:
+        return set(await reader()) if reader else set()
+    except Exception as exc:  # noqa: BLE001 - fail closed: never sweep a line that may be hidden
+        raise StopPass("LINE_HIDES_UNREADABLE") from exc
+
+
 async def run_once(pool, actor, settings, *, client=None, stage=None, clock=_now, lock_name=None,
                    quota_reader=None) -> dict:
     """One pass. Does nothing while the switch is off, the migration is missing, a hold is on,
@@ -642,17 +770,26 @@ async def run_once(pool, actor, settings, *, client=None, stage=None, clock=_now
         stage = PgStageStore(pool, actor)
     seasons = {season: known for season, known in (await stage.seasons_state()).items()
                if known.get("status") == "PUBLISHED"}
-    keys = [(season, slug) for season, known in seasons.items() for slug in known.get("line_slugs") or []]
+    # Lines hidden as non-UK product (football_line_hides) are never asked about.
+    try:
+        hidden = await _hidden(stage)
+    except StopPass as exc:
+        return {"status": "SKIPPED", "stop_reason": exc.code}
+    keys = [(season, slug) for season, known in seasons.items() for slug in known.get("line_slugs") or []
+            if (season, slug) not in hidden]
     order = plan_lines(keys, state, now, keep_fresh=keep_fresh_enabled())
     if not order:
         return {"status": "NOTHING_DUE"}
     # One season's staged lines per pass (a season is at most a few dozen lines).
     season = order[0][0]
-    from .football_checklist import publishable_lines
+    from .football_checklist import parallel_linking_enabled, publishable_lines
+    from .football_parallel_links import view_line
     lines = await stage.staged_lines([season])
-    names = [str(line.get("line_name") or "") for line in lines]
-    by_slug = {line["line_slug"]: line for line in publishable_lines(lines)}
-    indexes = [LineIndex(by_slug[slug], names) for key_season, slug in order
+    aliases, linking = aliases_enabled(), parallel_linking_enabled()
+    names = [display_line_name(line) if aliases else str(line.get("line_name") or "") for line in lines]
+    by_slug = {line["line_slug"]: view_line(line, linking=linking) for line in publishable_lines(lines)
+               if (line["season"], line["line_slug"]) not in hidden}
+    indexes = [LineIndex(by_slug[slug], names, aliases=aliases) for key_season, slug in order
                if key_season == season and slug in by_slug]
     if not indexes:
         return {"status": "NOTHING_DUE", "season": season}
