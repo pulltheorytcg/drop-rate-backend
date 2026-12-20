@@ -550,5 +550,10 @@
     if (!event.detail.allowed && !panel.classList.contains("hidden")) activateOwnerView("settings", false);
   });
   window.addEventListener("hub-session-cleared", () => {entry.hidden = true; clearCoverage(); clearSlabs(); clearDon(); clearLanguages(); artEpoch++; artOffset=0; artResults.replaceChildren(); artStatus.textContent="Sign in to review artwork."; panel.classList.add("hidden");});
+  // 20 Dec 2026: founder access can be announced before this script has built the card area: deferred scripts run
+  // one after another and the access check can answer in between (seen in CI: every separate founder card missing).
+  // Those cards add themselves only on that announcement, so it is said once more now that the area exists.
+  const content = document.getElementById("business-content");
+  if (content && !content.hidden) document.dispatchEvent(new CustomEvent("hub:founder-access", {detail: {allowed: true}}));
 })();
 

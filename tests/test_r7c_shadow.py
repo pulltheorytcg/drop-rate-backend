@@ -153,6 +153,33 @@ def test_a_seller_account_gets_nothing(world):
     assert go(world, SILENT_LIVE) == [] and world.calls == []
 
 
+def test_every_account_is_shadowed_only_with_its_own_switch(world, monkeypatch):
+    """20 Dec 2026 (owner): TCG_R7C_SHADOW_ALL_ACCOUNTS widens this shadow only, and says whose scan it was."""
+    import dataclasses
+    from app.settings import Settings
+    assert {f.name: f.default for f in dataclasses.fields(Settings)}["r7c_shadow_all_accounts"] is False
+    source = (ROOT / "backend/app/settings.py").read_text()
+    assert 'r7c_shadow_all_accounts=_failsafe_boolean("TCG_R7C_SHADOW_ALL_ACCOUNTS", False)' in source
+    today = {"would_accept": True, "snapped_number": "OP06-007", "accepted_by": "NAME",
+             "name_text": "Kyros", "strip_text": "OP06-007"}
+    out, = go(world, today)
+    assert out["account"] == "listed", "a founder or test account, switch off"
+    world.admin, world.writes = False, []
+    assert go(world, today) == [], "another seller, switch off: nothing"
+    monkeypatch.setattr(r7c_shadow, "get_settings", lambda: SimpleNamespace(
+        r7c_shadow_enabled=True, r7c_shadow_all_accounts=True, ocr_shadow_enabled=True,
+        ocr_reader_url="http://reader", ocr_reader_secret=KEY))
+    out, = go(world, today)
+    assert out["account"] == "seller" and out["by"] == "today"
+    world.admin, world.writes = True, []
+    out, = go(world, today)
+    assert out["account"] == "listed", "a founder is still a founder with the switch on"
+    # Only this shadow reads the switch: the founder/test rule itself is unchanged.
+    assert "r7c_shadow_all_accounts" not in (ROOT / "backend/app/live_pre_read.py").read_text()
+    users = [f.name for f in (ROOT / "backend/app").glob("*.py") if "r7c_shadow_all_accounts" in f.read_text()]
+    assert sorted(users) == ["r7c_shadow.py", "settings.py"]
+
+
 def test_todays_answer_stands_and_nothing_else_runs(world):
     out, = go(world, {"would_accept": True, "snapped_number": "OP06-007", "accepted_by": "NAME",
                       "name_text": "Kyros", "strip_text": "OP06-007"})

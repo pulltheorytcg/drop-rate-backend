@@ -107,6 +107,12 @@ Part 3 records which game was used and how, so the health card can show both.
 
 It is never shown, never changes the answer, never raises, and stores no read text.
 
+**Every account (`TCG_R7C_SHADOW_ALL_ACCOUNTS`, off; 20 Dec 2026, owner).** On, the shadow runs after every account's scan, not only founder and listed test accounts, and records `account`: `listed` (founder or test) or `seller`.
+- Only this shadow widens. The live pre-read, free-first answers, kept scan photos, the paid check and the stream probe keep the founder/test rule (`live_pre_read.pre_read_allowed`); a test asserts no other module reads the switch.
+- A seller sees nothing and no answer changes. The shadow stores what it stored before: no photo and no read text.
+- The health card shows "Founder and test accounts" beside "Other seller accounts" once a seller scan is answered. The gate counts every account, so a careless seller confirmation can count as a wrong; the split shows where wrongs come from.
+- Reader load: one more whole-card read (about 1.7 s of reader CPU) per shadowed scan, in the one shadow slot, refused while a live read runs (`READER_BUSY`).
+
 **Steps** (each as `scan_bench` did them):
 1. **Today first.** The live free record, or the stored `free_reader_shadow`. When today answered, that is the answer and nothing else runs.
 2. **The read.** Today's whole strip and name texts, kept in memory only (`free_read` → `_texts`, dropped by `run_shadow` before it stores). Without a live record, the strip, name and lower cuts are read again. Plus the reader's new `card` cut: the guide-framed card read at detector 2000, the bench's whole-card read. `all_text` = name | strip | whole.

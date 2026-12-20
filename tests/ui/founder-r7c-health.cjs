@@ -49,7 +49,16 @@ const report = {
   const wrong = [...panel.querySelectorAll('.founder-r7c-wrongs li')].map(li => li.textContent);
   assert.deepEqual(wrong, ['2026-12-13 abcd1234 (R7c, game by picture): said OP06-012 <b>Nami</b>, confirmed OP06-007 Kyros.']);
   assert.equal(panel.querySelector('.founder-r7c-wrongs b'), null, 'text, never HTML');
-  assert.equal(panel.querySelector('[role="status"]').textContent, 'Since 2026-12-12. Every founder and test account. Read only.');
+  assert.equal(panel.querySelector('[role="status"]').textContent, 'Since 2026-12-12. Every shadowed account. Read only.');
+  // Every account shadowed: founder and test accounts beside other sellers, only once a seller scan is answered.
+  w.__next = {...report, by_account: {listed: tally(30, 30, 0.8866, 1), seller: tally(7, 8, 0.5291, 0.9776)}};
+  panel.querySelector('button').click(); await tick(); await tick();
+  const split = [...panel.querySelectorAll('.founder-r7c-lines li')].map(li => li.textContent);
+  assert.deepEqual(split.slice(4, 6), ['Founder and test accounts: 30 of 30 agreed, 0 wrong (95%: 88.7%–100.0%)',
+                                       'Other seller accounts: 7 of 8 agreed, 1 wrong (95%: 52.9%–97.8%)']);
+  w.__next = {...report, by_account: {listed: tally(37, 38, 0.8655, 0.9953), seller: tally(0, 0, 0, 0)}};
+  panel.querySelector('button').click(); await tick(); await tick();
+  assert.equal([...panel.querySelectorAll('.founder-r7c-lines li')].length, items.length, 'no split without seller scans');
   // The gate met, before the migration: the scope is named.
   w.__next = {...report, scope: 'FOUNDER_ACCOUNTS_ONLY', wrongs: [], overall: tally(200, 200, 0.9812, 1),
               gate: {...report.gate, meets: true}};

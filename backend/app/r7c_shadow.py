@@ -112,6 +112,13 @@ def enabled(settings: Any = None) -> bool:
     return bool(getattr(settings, "r7c_shadow_enabled", False)) and reader_enabled(settings)
 
 
+def all_accounts(settings: Any = None) -> bool:
+    """20 Dec 2026 (owner): shadow every account's scans (TCG_R7C_SHADOW_ALL_ACCOUNTS), not only founder and listed
+    test accounts. Only this shadow widens; nothing else that uses pre_read_allowed changes."""
+    settings = settings or get_settings()
+    return bool(getattr(settings, "r7c_shadow_all_accounts", False))
+
+
 # --- The library's name keys (rule 4's clean name lines), cached per process ------------------------------------------
 
 _names: dict[str, Any] = {"at": 0.0, "keys": None}
@@ -240,7 +247,8 @@ def _busy(status: int, body: Mapping[str, Any], what: str) -> Silent:
 
 async def shadow(pool: Any, user_id: Any, request_id: str, *, owner_id: Any, run_id: Any, data: bytes,
                  record: Mapping[str, Any] | None, settings: Any = None) -> dict[str, Any] | None:
-    """R7c's answer for one scan (None when the account is not a founder or test account). Raises only on a database
+    """R7c's answer for one scan (None when the account is not a founder or test account, unless every account is
+    shadowed: all_accounts). Raises only on a database
     failure; run() catches everything."""
     from .free_number_reader import _candidates, _prefixes, name_agrees, restricted_numbers, texts_from_reply  # noqa: PLC0415
     from .free_number_reader import number_forms  # noqa: PLC0415
@@ -254,7 +262,8 @@ async def shadow(pool: Any, user_id: Any, request_id: str, *, owner_id: Any, run
         ms[name] = round((now - since) * 1000, 1)
         return now
     async with user_connection(pool, user_id, request_id) as connection:
-        if not await pre_read_allowed(connection, settings):
+        listed = bool(await pre_read_allowed(connection, settings))
+        if not listed and not all_accounts(settings):
             return None
         if record is None or "would_accept" not in record:
             stored = await connection.fetchval(STORED_SHADOW_SQL, run_id, owner_id)
@@ -262,7 +271,9 @@ async def shadow(pool: Any, user_id: Any, request_id: str, *, owner_id: Any, run
     use_trained = trained_enabled(settings)
     out: dict[str, Any] = {"version": TRAINED_VERSION if use_trained else VERSION, "by": None, "answer": None, "number": None, "confirmed_by": None,
                            "game": None, "game_by": None, "veto": None, "reason": None, "error": None,
-                           "today_known": record is not None}
+                           "today_known": record is not None,
+                           # Whose scan: a founder or listed test account, or (all accounts on) any other seller.
+                           "account": "listed" if listed else "seller"}
     # 1. Today's free reader first.
     if today_of(record):
         number = str(record["snapped_number"])

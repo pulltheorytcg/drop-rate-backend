@@ -445,6 +445,10 @@ class Settings:
     # 12 Dec 2026 (R7c live, part 3): the free scanner's own recipe R7c, run silently after a founder or test scan's
     # answer is sent, kept as provider_evidence.r7c_shadow (r7c_shadow.py). Off by default: off, nothing runs.
     r7c_shadow_enabled: bool = False
+    # 20 Dec 2026 (owner): the R7c shadow for EVERY account's scans, not only founder and listed test accounts. Only
+    # the silent shadow widens; the live pre-read, free-first, kept photos and every other founder/test feature keep
+    # their own list (live_pre_read.pre_read_allowed). Off by default; needs TCG_R7C_SHADOW.
+    r7c_shadow_all_accounts: bool = False
     # 12 Dec 2026 (R7c live, part 1): the founder route that asks the reader to build and keep one nearest-picture
     # index per game (reader_indexes.py). Off by default: off, nothing is sent and the reader keeps no list.
     r7c_reader_indexes_enabled: bool = False
@@ -896,6 +900,7 @@ class Settings:
             free_reader_name_band_mode=_failsafe_choice("TCG_FREE_READER_NAME_BAND_MODE", "band", {"band", "whole"}),
             paid_check_shadow_enabled=_failsafe_boolean("TCG_PAID_CHECK_SHADOW_ENABLED", False),
             r7c_shadow_enabled=_failsafe_boolean("TCG_R7C_SHADOW", False),
+            r7c_shadow_all_accounts=_failsafe_boolean("TCG_R7C_SHADOW_ALL_ACCOUNTS", False),
             r7c_reader_indexes_enabled=_failsafe_boolean("TCG_R7C_READER_INDEXES", False),
             r7c_trained_strip_enabled=_failsafe_boolean("TCG_R7C_TRAINED_STRIP", False),
             route_error_watch_enabled=_failsafe_boolean("TCG_ROUTE_ERROR_WATCH_ENABLED", True),

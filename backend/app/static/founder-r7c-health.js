@@ -47,6 +47,10 @@
       node("li", "", tallyText("Today's free reader first", data.by_branch?.today)),
       node("li", "", tallyText("R7c fill-in", data.by_branch?.r7c)),
     ];
+    if (data.by_account?.seller?.answered) {
+      items.push(node("li", "", tallyText("Founder and test accounts", data.by_account.listed)),
+        node("li", "", tallyText("Other seller accounts", data.by_account.seller)));
+    }
     for (const [by, t] of Object.entries(data.r7c_by_game_vote || {})) {
       items.push(node("li", "", tallyText(`R7c, game by ${String(by).replace(/_/g, " ")}`, t)));
     }
@@ -61,7 +65,7 @@
     wrongTitle.hidden = list.length === 0;
     status.textContent = data.scope === "FOUNDER_ACCOUNTS_ONLY"
       ? `Since ${data.since}. Your own accounts only until the health migration is applied.`
-      : `Since ${data.since}. Every founder and test account. Read only.`;
+      : `Since ${data.since}. Every shadowed account. Read only.`;
   }
   async function load() {
     if (!allowed || busy) return;
