@@ -61,11 +61,33 @@ index (name order: 24 ms) and 89 ms without; one set of 308 cards 10 ms; offset 
   UK asking median, regional sales (the lowest when several), guide, dated last-known amount, and the
   Drop Rate estimate when its display switch adds it. `tests/ui/catalogue-shown-price-parity.cjs`
   renders the same fixture rows on the real page and checks the tile shows the same amount.
-- The fill runs in the daily catalogue pass after the price jobs: a new sweep 12 hours after the
-  last one, or as soon as a daily price job has finished since. 200 rows per transaction, up to
-  100,000 rows per pass (`TCG_SQL_VALUE_SORT_PASS_ROWS`); a failed batch keeps the earlier ones and
-  the next pass (after an hour) resumes from the receipt's cursor. Rows a complete sweep did not see
-  are deleted. Each pass writes a receipt.
+- When the fill runs (rescheduled 20 Dec 2026: production swept once, at 19:17 UTC on 19 Dec, and
+  not again for over seven hours, because a new sweep waited 12 hours unless one of four guide jobs
+  finished, and none of the feeds that ran that evening counted). It is checked by the catalogue
+  worker (`catalogue_maintenance.run_loop`) once after boot and straight after every daily pass,
+  whether that pass finished, failed or returned early, under its own lock. Whether a sweep is due
+  is decided only from the stored receipts, so a restart changes nothing:
+  - every 3 hours at the latest (`TCG_SQL_VALUE_SORT_REFRESH_MINUTES`, 60-720);
+  - as soon as a price feed has finished since the last sweep began, at most once an hour
+    (`TCG_SQL_VALUE_SORT_MIN_GAP_MINUTES`, 15 up to the refresh age). Feeds: the guide, value,
+    model, CardTrader exact-link and PokeWallet jobs in `tcg.catalogue_job_runs`, the Drop Rate
+    estimates (`tcg.drop_rate_estimate_runs`) and eBay asking runs that made requests
+    (`tcg.reference_asking_runs`). A feed that cannot be read is skipped;
+  - when the estimate display switch differs from the one the last sweep used.
+  When nothing is due the check reads three small receipts, not the library;
+  `CATALOGUE_SHOWN_PRICES_SKIPPED reason=...` is logged at most hourly.
+  `CATALOGUE_SHOWN_PRICES_STALE` (error) is logged when the last complete sweep is within an hour
+  of its two-day life.
+- Single flight: one pass per process (asyncio lock) and one across processes (advisory lock
+  847220141), so overlapping deployments never sweep together; a pass that finds either held does
+  nothing. 200 rows per transaction with a 50 ms pause between batches
+  (`TCG_SQL_VALUE_SORT_BATCH_PAUSE_MS`), up to 100,000 rows per pass
+  (`TCG_SQL_VALUE_SORT_PASS_ROWS`). The first production sweep took 165 s for 76,191 rows (about
+  0.43 s per 200-row batch); with the pause about 3 minutes, on the job pool, not the request pool.
+  A failed batch keeps the earlier ones and every row of the previous sweep; pages keep using the
+  last complete sweep; the next pass (after an hour) resumes from the receipt's cursor. A process
+  killed mid-pass writes no receipt; the next pass starts a new sweep over the same rows. Rows a
+  sweep did not see are deleted only when that sweep completes. Each pass writes a receipt.
 - A value page: one query reads the page's keys (priced rows by figure, equal figures by key, then
   unpriced rows by name), then the page's rows are read bounded to their own printings and
   decorated as on any page. A row always shows its fresh figure; if it differs from the stored one
@@ -73,7 +95,7 @@ index (name order: 24 ms) and 89 ms without; one set of 308 cards 10 ms; offset 
 - Not on this path (previous order kept): a typed search, saved keys, "in my collection" / "not
   in my collection", comics, manga, sports, figures and browse groups.
 - A printing added after the last sweep is missing from value pages until the next sweep (at most
-  about 12 hours); one removed since is skipped (the page is one row shorter).
+  about 3 hours); one removed since is skipped (the page is one row shorter).
 
 Measured 19 Dec 2026. Production, read only: One Piece value page with `category=TCG` as today
 4,811 ms (EXPLAIN ANALYZE, 2.5 M buffers, mostly the link join). The new path's row read for a
