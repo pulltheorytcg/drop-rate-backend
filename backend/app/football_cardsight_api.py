@@ -61,7 +61,7 @@ async def picture_for(connection, record: dict, *, parallel=None, print_run=None
     return _picture_response(data, kind)
 
 
-@router.get(live.PICTURE_ROUTE)
+@router.get("/api/v1/catalogue-browser/football-live-picture")
 async def football_live_picture(request: Request, user: Annotated[AuthenticatedUser, Depends(require_user)],
                                 key: Annotated[str, Query(max_length=80)],
                                 size: Literal["grid", "detail"] = "detail"):
@@ -92,7 +92,7 @@ def price_answer(result: dict, *, founder: bool, config: live.LiveConfig) -> dic
     return answer
 
 
-@router.get(live.PRICE_ROUTE)
+@router.get("/api/v1/catalogue-browser/football-live-price")
 async def football_live_price(request: Request, user: Annotated[AuthenticatedUser, Depends(require_user)],
                               key: Annotated[str, Query(max_length=80)],
                               parallel: Annotated[str, Query(max_length=120)] = "",

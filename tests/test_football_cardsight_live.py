@@ -568,6 +568,11 @@ def test_migration_keeps_the_terms_limits():
     assert "create table if not exists" in sql and "create or replace function" in sql   # idempotent
 
 
+def test_route_paths_match_the_module_constants():
+    source = inspect.getsource(api)
+    assert f'@router.get("{live.PICTURE_ROUTE}")' in source and f'@router.get("{live.PRICE_ROUTE}")' in source
+
+
 def test_picture_route_switched_off_or_grid_off_answers_404_without_any_work(monkeypatch):
     from fastapi import HTTPException
     monkeypatch.setenv("TCG_CARDSIGHT_API_KEY", "k")

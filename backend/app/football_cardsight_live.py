@@ -966,4 +966,4 @@ def has_stored_price(row: dict) -> bool:
         if isinstance(value, int) and not isinstance(value, bool) and value > 0:
             return True
     return any(isinstance(row.get(field), dict) and row.get(field)
-               for field in ("shared_price", "football_price", "drop_rate_estimate", "asking_estimate"))
+               for field in ("shared_price", "football_price", "asking_estimate"))
