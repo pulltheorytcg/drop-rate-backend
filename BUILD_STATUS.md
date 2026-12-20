@@ -6,6 +6,9 @@
 - **Unchanged:** every scan answer, what a seller sees, what is stored (no photo, no read text), the founder/test rule for every other feature.
 - **Live on 20 Dec (read only):** 4 seller accounts and 3 founder accounts; since 20 Nov only "Drop Rate - TEST ACCOUNT" and two founder accounts have scans with our reader's record.
 - **Tests:** `tests/test_r7c_shadow.py` (off: a seller gets nothing; on: recorded as `seller`; a founder stays `listed`; only two modules read the switch), `tests/test_r7c_health.py` (the split; the gate counts every account), `tests/ui/founder-r7c-health.cjs`.
+- **Found by CI on this branch, fixed here:**
+  - Founders page: founder access could be announced before `founder-dashboard.js` had built the card area, and every separate founder card (scan bench, R7c health, picture indexes and the rest) then never appeared until a reload. The dashboard now says the access once more when its area exists (`tests/ui/founder-cards-late-dashboard.cjs`).
+  - `tests/ui/collection-book-library.py` checked "Use this cover" when the picture had decoded, a moment before the page's load handler enables it; it now waits for the picture to be shown. The assertion is unchanged.
 - **Not done:** merge and deploy; set the switch on `drop-rate-api-live`. Keeping every seller's scan photos is a separate decision (`docs/RECOGNITION_ENGINE_V1.md`, source-image retention) and is not part of this.
 
 ## 20 December 2026 — Football: duplicate parallel pages, line names, non-UK hide (all behind switches)
