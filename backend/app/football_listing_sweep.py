@@ -62,6 +62,7 @@ from uuid import UUID, uuid4
 from .catalogue_asking import (
     HASH_NUMBER, NOT_THE_CARD, PARALLEL_WORDS, StopPass, Store, _print_runs, _season_in_text, _season_years,
 )
+from . import ebay_window
 from .ebay_official_client import EbayApiError
 from .reference_asking_estimator import (
     _MULTI_RE, _number_parts, _text, _title_number, graded_trigger, listing_terms,
@@ -82,14 +83,11 @@ RESWEEP_AFTER = timedelta(days=7)
 LOOP_FIRST_DELAY_SECONDS = 900
 LOOP_SECONDS = 1200
 TITLE_LIMIT = 160
-# eBay's window (20 Dec 2026). Used only when eBay's own answer cannot say when it resets.
-FALLBACK_RESET_HOUR_UTC = 8
-FALLBACK_WINDOW_SECONDS = 86_400
-# Never take eBay's remaining calls below the card collector's own stop line
-# (reference_asking_backfill.HEADROOM), so this job can never be what stops the cards.
-CARDS_FLOOR = 500
-# A Retry-After this short is still at least one loop away; anything past the reset is capped.
-MIN_COOL_DOWN = timedelta(seconds=60)
+# eBay's window (20 Dec 2026): the rule lives in ebay_window, shared with the book asking job.
+FALLBACK_RESET_HOUR_UTC = ebay_window.FALLBACK_RESET_HOUR_UTC
+FALLBACK_WINDOW_SECONDS = ebay_window.FALLBACK_WINDOW_SECONDS
+CARDS_FLOOR = ebay_window.CARDS_FLOOR
+MIN_COOL_DOWN = ebay_window.MIN_COOL_DOWN
 # A line read this far with under 1 matched listing in LOW_YIELD_ONE_IN is rested as swept.
 LOW_YIELD_MIN_SEEN = 1_000
 LOW_YIELD_ONE_IN = 200
@@ -408,65 +406,22 @@ def plan_lines(line_keys: Iterable[tuple[str, str]], state: Mapping[tuple[str, s
     return [key for _, key in sorted(due)]
 
 
-# --- eBay's allowance ---------------------------------------------------------------------------------
+# --- eBay's allowance (shared with the book asking job: ebay_window) ---------------------------------
 
-def next_fallback_reset(now: datetime) -> datetime:
-    """The next 08:00 UTC: eBay's reset in winter, an hour late in summer (so never early)."""
-    now = now.astimezone(timezone.utc)
-    reset = now.replace(hour=FALLBACK_RESET_HOUR_UTC, minute=0, second=0, microsecond=0)
-    return reset if reset > now else reset + timedelta(days=1)
-
-
-def browse_window(payload: Any, now: datetime) -> dict:
-    """eBay's tightest buy.browse window: ``{limit, remaining, reset, seconds}``.
-
-    Read with the card collector's own validator, so an answer it would refuse is refused here
-    too (``StopPass("BROWSE_QUOTA_UNREADABLE")``): no plan is made from an unclear answer.
-    """
-    from .reference_asking_backfill import BackfillStop, quota_windows
-    try:
-        windows = quota_windows(payload, now=now)
-    except BackfillStop as exc:
-        raise StopPass("BROWSE_QUOTA_UNREADABLE") from exc
-    tightest = min(windows, key=lambda w: (w["remaining"], w["reset"]))
-    return {"limit": tightest["limit"], "remaining": tightest["remaining"],
-            "reset": datetime.fromisoformat(tightest["reset"]), "seconds": tightest["time_window_seconds"]}
+next_fallback_reset = ebay_window.next_fallback_reset
+browse_window = ebay_window.browse_window
 
 
 def plan_budget(window: Mapping[str, Any], used_in_window: int, share: int, now: datetime) -> tuple[int, dict]:
-    """Calls this pass may make, and why: cards first, own share paced across eBay's window.
-
-    ``reserve`` is what every other consumer would still get at a level pace to the reset
-    (``limit - share`` spread over the window), and never under ``CARDS_FLOOR``.
-    """
-    seconds = max(1, int(window["seconds"]))
-    left = min(seconds, max(0.0, (window["reset"] - now).total_seconds()))
-    elapsed = seconds - left
-    reserve = max(CARDS_FLOOR, -(-(max(0, window["limit"] - share) * left) // seconds))
-    room = int(window["remaining"] - reserve)
-    # The share is spread across the window: what is due by the end of this loop, never all at once.
-    paced = int(-(-share * min(seconds, elapsed + LOOP_SECONDS) // seconds))
-    detail = {"ebay_remaining": window["remaining"], "ebay_limit": window["limit"],
-              "ebay_reset": window["reset"].isoformat(), "reserve_for_others": int(reserve),
-              "used_in_window": used_in_window, "share": share, "paced_share": paced}
-    budget = min(PASS_MAX_CALLS, share - used_in_window, paced - used_in_window, room)
-    if share - used_in_window < 1:
-        detail["reason"] = "DAILY_CALLS_USED"
-    elif room < 1:
-        detail["reason"] = "CARDS_FIRST"
-    elif paced - used_in_window < 1:
-        detail["reason"] = "PACED"
-    return max(0, int(budget)), detail
+    """Calls this pass may make, and why: cards first, own share paced across eBay's window
+    (``ebay_window.plan_budget`` with this job's pass size and loop)."""
+    return ebay_window.plan_budget(window, used_in_window, share, now,
+                                   pass_max_calls=PASS_MAX_CALLS, pace_seconds=LOOP_SECONDS)
 
 
 def resume_after(exc: EbayApiError, now: datetime, reset: datetime | None) -> datetime:
     """When to ask eBay again after a 429: its Retry-After if given, else its reset."""
-    wait = getattr(exc, "retry_after_seconds", None)
-    if isinstance(wait, (int, float)) and not isinstance(wait, bool) and wait >= 0:
-        return now + max(MIN_COOL_DOWN, timedelta(seconds=float(wait)))
-    if reset is not None and reset > now:
-        return reset
-    return next_fallback_reset(now)
+    return ebay_window.resume_after(getattr(exc, "retry_after_seconds", None), now, reset)
 
 
 # --- one pass -----------------------------------------------------------------------------------------

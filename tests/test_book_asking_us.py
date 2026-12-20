@@ -204,6 +204,14 @@ class Service:
         return answer
 
 
+async def fake_quota(_settings, now):
+    """eBay's allowance, plenty left (20 Dec 2026: every pass reads it before any call). Synthetic."""
+    from app.ebay_window import next_fallback_reset
+    return {"rateLimits": [{"apiContext": "buy", "apiName": "browse", "resources": [
+        {"name": "buy.browse", "rates": [{"limit": 5000, "remaining": 5000, "count": 0, "timeWindow": 86400,
+                                          "reset": next_fallback_reset(now).isoformat()}]}]}]}
+
+
 @pytest.fixture
 def both(monkeypatch):
     def start(rows, *, uk_switch=True, us_switch=True, **kw):
@@ -211,6 +219,7 @@ def both(monkeypatch):
         monkeypatch.setattr(asking, "user_connection", db.connection)
         monkeypatch.setattr(asking, "require_platform_admin", AsyncMock())
         monkeypatch.setattr(asking, "operator_bulk_hold_requested", lambda: False)
+        monkeypatch.setattr(asking, "read_quota", fake_quota)
         monkeypatch.setenv(asking.AUTO_FLAG, "true" if uk_switch else "false")
         monkeypatch.setenv(asking.US_FLAG, "true" if us_switch else "false")
         asking._auto_unconcluded.clear(); asking._us_unconcluded.clear(); asking._backoff.update(until=None, reason=None)

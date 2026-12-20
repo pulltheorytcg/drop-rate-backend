@@ -156,3 +156,59 @@ issues have no ISBN), 135 never looked up.
 - **Pace.** About 115 look-ups a day (500 calls at about 4.3 each). Left: 135 UK look-ups (each
   usually followed by a US one) plus 204 US look-ups: roughly 450 look-ups, four to five days.
 - **Tests:** `tests/test_book_asking_us_turns.py` (14).
+
+## 20 Dec 2026: books plan by eBay's own window, cards first (fixed in code, not yet deployed)
+
+Measured read only (ledger `tcg.reference_asking_runs`): eBay's Browse allowance is 5,000 calls a
+window that resets at 08:00 UTC (the card collector's receipts: `limit 5000`, `timeWindow 86400`,
+`reset 08:00Z`). The book job counted its 500 by UTC calendar day, so it spent 500 between 18:54 and
+19:59 UTC on 19 Dec and another 500 between 00:06 and 00:19 UTC on 20 Dec: 1,000 calls in one eBay
+window. With the football sweep that pushed eBay to its limit and the card asking collector stopped
+on `BROWSE_QUOTA_HEADROOM` at every run from 00:15 UTC. Owner rule: cards first.
+
+- **Rule (shared with the football sweep).** The football fix (commit 51f407a7) moved into
+  `backend/app/ebay_window.py` unchanged (`browse_window`, `plan_budget`, `resume_after`,
+  `CARDS_FLOOR`); `football_listing_sweep` calls it with its own pass size and loop, so football
+  behaves exactly as before. `book_asking.window_plan` uses the same functions.
+- **Counted in eBay's window.** Before any call a pass reads eBay's own allowance (the analytics
+  rate-limit call, not a Browse call) and counts this job's calls since eBay's window began
+  (`WINDOW_USED_SQL`, reset to reset). The 500 share can be spent once a window; the ledger's own
+  500 a UTC day still applies too. Replay of 20 Dec 00:06 UTC: 500 already spent since 08:00 UTC on
+  19 Dec, so no call (`DAILY_CALL_LIMIT`).
+- **Cards first.** No call that would take eBay's remaining allowance below the others' level pace
+  to the reset (`(5,000 - 500) x share of the window left`) or the card collector's 500 headroom
+  (`CARDS_FIRST`). Replay of 20 Dec 00:15 UTC (440 left): no call. eBay's answer unreadable or
+  refused by the card collector's own validator: no call (`BROWSE_QUOTA_UNREADABLE`, fail closed).
+- **Paced.** The automatic pass may spend what is due 30 minutes ahead (`PACE_SECONDS` 1,800):
+  500 x 1,800 / 86,400 = 10.4, so about 11 calls are allowed at a time, at most 35 calls a pass
+  (`PASS_MAX_CALLS`: five whole look-ups of 7). An edition is started only with 7 calls left in the
+  pass, so a look-up is never cut off half way. The 60-look-up and five-minute bounds stay.
+  Expected: 500 calls a window at about 4.3 calls a look-up (measured 19-20 Dec) is about 115
+  look-ups (UK and US together) per eBay window, spread at about 21 calls an hour instead of 500 in
+  twenty minutes. Simulated over one window with passes every six minutes: no hour above 32 calls
+  and never more than the 500.
+- **Back-off survives a restart.** A provider refusal stops the pass; a 429 waits for eBay's
+  Retry-After, or without one for eBay's reset (it used to wait one hour); access refused 24 hours;
+  an outage eBay's own wait (5 minutes). The wait is kept in this process and stored as a receipt
+  row of `BOOK_ASKING_PRICE_V1` on the shared ledger: opened empty, closed `STOPPED`, no request
+  charged, `report.resume_after`. Every pass reads the newest one first (`COOL_DOWN_SQL`) and asks
+  nothing, not even eBay's allowance, until it has passed. If the receipt cannot be stored the wait
+  is still kept in the process. No migration.
+- **Founder runs.** `POST /run` (UK) and `POST /us-run` now follow the same window, floor and
+  back-off. They are not paced (a founder asked for it now) but never spend more than the share
+  left in eBay's window (`limit x 7` at most per run), and a 429 they meet is stored the same way.
+- **Duplicate or concurrent passes.** One pass at a time in a process (`BOOK_ASKING_RUNNING`), and
+  every call is checked first against this job's calls in eBay's window, read again from the
+  ledger, so a founder run and the automatic pass (or two processes) cannot spend the share twice
+  (`EBAY_WINDOW_SHARE_USED`). The dry-run report shows `calls_used_in_ebay_window`.
+- **Not changed.** No matching, identity or price rule; no cap raised (500 share, 60 look-ups,
+  7 calls a look-up).
+- **Other eBay consumers on the ledger** (read only, not changed): the book listing context on
+  screens (`BOOK_LISTING_CONTEXT_V1`, 46 calls 17:00-22:00 UTC on 19 Dec) counts its own 500 per UTC day in the
+  process and does not read eBay's window; the graded check (`GRADED_ASKING_V1`, 200 a UTC day,
+  `TCG_GRADING_DAILY_CALLS`) counts the UTC day and keeps the collector's daily headroom but does not
+  read eBay's window; figures (`FIGURE_MARKET_V1`, switched off; 24 calls at 19:00 UTC on 19 Dec) count the UTC
+  day. None is a trivial change; listed for a follow-up.
+- **Tests:** `tests/test_book_ebay_window_and_backoff.py` (27); the 429 test in
+  `tests/test_book_asking_us_turns.py` now expects eBay's reset; the book test fixtures supply a
+  synthetic eBay allowance.

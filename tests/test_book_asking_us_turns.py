@@ -98,7 +98,9 @@ def test_a_us_429_is_not_saved_as_no_listings_and_both_markets_wait(both):
     assert later["reason"] == "PROVIDER_BACKOFF" and later["provider"] == "PROVIDER_RATE_LIMIT"
     assert uk.asked == [cid(1)] and us.asked == [cid(1)]
     us.answers[cid(1)] = us_items(1000, 1500, 2000)
-    run_at(uk, us, NOW + timedelta(minutes=61))
+    # 20 Dec 2026: a 429 with no Retry-After waits for eBay's reset (08:00 UTC), not one hour.
+    assert run_at(uk, us, NOW + timedelta(minutes=61))[0]["reason"] == "PROVIDER_BACKOFF"
+    run_at(uk, us, NOW + timedelta(hours=14, minutes=1))
     assert us.asked[1:] == [cid(2), cid(1)]                         # B's own turn after its UK look-up, then A
     assert db.table[cid(1)]["marketplace"] == db.table[cid(2)]["marketplace"] == "EBAY_US"
 

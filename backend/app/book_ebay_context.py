@@ -39,6 +39,8 @@ BUSY_TTL = 5
 MAX_ITEMS = 3
 MAX_SUMMARIES = 50
 MAX_LOOKUP_CALLS = 7
+# Refusals from the book asking pass's own call guard (book_asking.PassGuard), passed through by name.
+PASS_GUARD_CODES = frozenset({"PASS_CALL_LIMIT", "EBAY_WINDOW_SHARE_USED", "EBAY_WINDOW_UNREADABLE"})
 IDENTIFIER_FIELDS = ("gtin", "gtins", "isbn", "isbn10", "isbn13", "ean", "eans", "upc")
 IDENTIFIER_ASPECTS = {"isbn", "isbn 10", "isbn 13", "isbn10", "isbn13", "ean", "ean 13", "gtin", "upc"}
 PUBLICATION_DATE_ASPECTS = ("date of publication", "publication date")
@@ -709,6 +711,8 @@ class BookListingContextService:
         self.calls_used = 0
         self.blocked_until = 0.0
         self.block_reason = "PROVIDER_BACKOFF"
+        self.last_provider_status = None
+        self.last_retry_after = None
         if client is not None:
             client._before_browse_request = self.reserve_call
 
@@ -729,6 +733,10 @@ class BookListingContextService:
         try:
             await self.ledger()
         except LedgerRefused as exc:
+            if exc.code in PASS_GUARD_CODES:
+                # The book asking pass's own guard (eBay's window, cards first, per-pass calls):
+                # a stop with its own name, so the pass reports why it stopped.
+                raise ContextUnavailable(exc.code) from None
             raise ContextUnavailable(
                 # The new lines' own 500-call day being spent is the day's limit, not a ledger fault
                 # (20 Dec 2026: the book pass logged it as CALL_LEDGER_UNAVAILABLE).
@@ -743,6 +751,10 @@ class BookListingContextService:
         async with self.lock:
             self.blocked_until = max(self.blocked_until, self.monotonic() + delay)
             self.block_reason = reason
+            # What eBay itself said (None when it sent no Retry-After), for callers that keep the
+            # wait across passes and restarts (book_asking: no Retry-After on a 429 = eBay's reset).
+            self.last_provider_status = status
+            self.last_retry_after = error.retry_after_seconds
         return reason
 
     async def get(self, target: BookEdition, *, diagnostics: bool = False) -> dict:
