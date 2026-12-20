@@ -546,7 +546,7 @@ def test_nothing_is_written_except_the_cache_functions():
 def test_never_reaches_prices_on_file_sort_coverage_evidence_settlement_or_listings():
     app_dir = ROOT / "backend/app"
     allowed = {"football_cardsight_live.py", "football_cardsight_api.py", "r2_first_service.py", "main.py",
-               "owner_inventory.py"}
+               "owner_inventory.py", "football_checklist_api.py"}
     for path in app_dir.rglob("*.py"):
         if path.name in allowed:
             continue
@@ -554,6 +554,11 @@ def test_never_reaches_prices_on_file_sort_coverage_evidence_settlement_or_listi
     # owner_inventory uses it only in the collection/item reference picture, never a listing picture.
     owner = (app_dir / "owner_inventory.py").read_text(encoding="utf-8")
     assert owner.count("football_cardsight") == 3   # the config read, the item picture (import + comment)
+    # football_checklist_api uses it only inside the reference-picture fallback (a display route).
+    checklist_api = (app_dir / "football_checklist_api.py").read_text(encoding="utf-8")
+    start = checklist_api.index("async def cardsight_fallback(")
+    body = checklist_api[start:checklist_api.index("\nasync def ", start + 1)]
+    assert checklist_api.count("football_cardsight") == body.count("football_cardsight") == 2
     assert "football_cardsight" not in (app_dir / "stock_listing_image.py").read_text(encoding="utf-8")
 
 
