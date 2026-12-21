@@ -9,12 +9,14 @@ from __future__ import annotations
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from .scan_photo_rule import is_scan_photo, scan_photo_sql
+
 # Input IDs come from already-authorized inventory responses. RLS is retained.
 # A failed CDN can fall back to the same eligible asset's original URL. Reference
 # library artwork is a separate non-publication fallback in the shared route.
 MEDIA_SQL = """
 select i.id as inventory_id,ma.id,ma.scope,ma.capture_context,ma.approval_status,ma.source_provider,
- ma.source_type,ma.rights_tier,ma.shopify_cdn_url,ma.public_source_url,ma.created_at,
+ ma.source_type,ma.source_reference,ma.rights_tier,ma.shopify_cdn_url,ma.public_source_url,ma.created_at,
  false as graded_card_art_allowed
 from tcg.inventory_items i
 join tcg.catalogue_products p on p.id=i.catalogue_id
@@ -42,6 +44,8 @@ join tcg.media_assets ma on (
    and lower(btrim(coalesce(ma.media_variant,'')))=lower(btrim(coalesce(p.variant,''))))
 )
 where i.id=any($1::uuid[]) and ma.side='FRONT' and ma.media_kind='IMAGE'
+ -- Owner rule 21 Dec 2026: a scan photo is never shown outside the scanner.
+ and not {SCAN}
  and (p.product_type is distinct from 'SEALED' or ma.scope='CANONICAL_PRODUCT'
       or (ma.scope='INVENTORY_ITEM' and ma.capture_context='SEALED_PRODUCT'))
  and (coalesce(nullif(btrim(i.grading_company),''),nullif(btrim(i.grade),''),nullif(btrim(i.certificate_number),'')) is null
@@ -57,7 +61,7 @@ order by i.id,case when ma.scope='INVENTORY_ITEM' and ma.rights_tier='FIRST_PART
  case when ma.approval_status='APPROVED' then 0 else 1 end,
  case when nullif(btrim(ma.shopify_cdn_url),'') is not null then 0 else 1 end,
  ma.created_at desc,ma.id
-"""
+""".replace("{SCAN}", scan_photo_sql("ma"))
 
 
 def is_graded_item(item):
@@ -107,7 +111,7 @@ async def add_shared_inventory_media(connection, items):
         asset = dict(row)
         identity = str(row['inventory_id'])
         item = by_item.get(identity)
-        if item is None:
+        if item is None or is_scan_photo(asset):
             continue
         # Reject stale raw/canonical flags before choosing a best candidate.
         if is_graded_item(item) and (asset.get('scope') != 'INVENTORY_ITEM'

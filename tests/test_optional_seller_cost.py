@@ -11,6 +11,9 @@ from app.shopify_pipeline import _test_sync_missing
 from app.shopify_pooling import _evaluate_group
 from test_shopify_pooling import _pair
 
+# A seller's own photo that did not come from the scanner (scan_photo_rule.py).
+SELLER_PHOTO = '{"filename": "own-photo.jpg"}'
+
 
 @pytest.mark.parametrize('cost',[None,0,800])
 @pytest.mark.parametrize('product_type,condition,seal_status',[
@@ -64,7 +67,7 @@ async def test_ebay_readiness_preserves_nullable_cost_and_photo_requirement(monk
                 shopify_cdn_url=f'https://cdn.shopify.com/s/files/{side.lower()}.jpg',
                 owner_id=owner, inventory_id=inventory,
                 scope='INVENTORY_ITEM', media_kind='IMAGE',
-                source_type='FOUNDER_UPLOAD', rights_tier='FIRST_PARTY_CAPTURE',
+                source_type='FOUNDER_UPLOAD', source_reference=SELLER_PHOTO, rights_tier='FIRST_PARTY_CAPTURE',
                 capture_context='RAW_UNSLEEVED', rights_status='VERIFIED',
                 approval_status='APPROVED', source_status='ACTIVE',
                 revoked_at=None, shopify_file_status='READY',

@@ -66,7 +66,7 @@ def test_compact_inventory_grid_moves_metadata_into_details() -> None:
     assert ".owner-item-facts" in css
     assert ".owner-item-fact dd" in css
     assert 'href="/assets/owner-inventory.css?v=grading-20261130"' in html
-    assert 'src="/assets/owner-inventory.js?v=price-no-date-20261219"' in html
+    assert 'src="/assets/owner-inventory.js?v=slab-frame-20261221"' in html
 
 
 def test_shared_portal_requires_owner_or_verified_founder() -> None:
@@ -300,7 +300,7 @@ def test_scanner_autocapture_rejects_texture_only_card_presence() -> None:
     assert "analyzeCardPresence" not in launch
     assert "|| deviation >= 0.18" not in launch
     assert 'throw new Error("The scanner is temporarily unavailable. Reload the page and try again.");' in launch
-    assert 'src="/assets/scanner-flow.js?v=price-no-date-20261219"' in html
+    assert 'src="/assets/scanner-flow.js?v=slab-frame-20261221"' in html
     assert 'src="/assets/owner-scan-launch.js?v=1"' in html
 
 

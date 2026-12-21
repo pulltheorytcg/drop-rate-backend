@@ -1,0 +1,61 @@
+/* 21 Dec 2026: the drawn slab (slab-frame.js). A plain clear case and label around the card's own picture, marked
+   "Illustration". Deliberately not any grader's colours or label layout. Sized by its host: the host keeps its own
+   width and height, the case fits inside it. */
+.dr-slab-host { display: grid; place-items: center; }
+.dr-slab-frame {
+  box-sizing: border-box; display: flex; flex-direction: column; gap: 4%; position: relative;
+  grid-area: 1 / 1; height: 100%; max-height: 100%; max-width: 100%; aspect-ratio: 63 / 100; min-height: 0;
+  padding: 4.5% 5% 3%; border: 1px solid rgba(120, 138, 160, .55); border-radius: 7px / 6px;
+  background: linear-gradient(145deg, rgba(255, 255, 255, .92), rgba(228, 235, 244, .78) 45%, rgba(255, 255, 255, .88));
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, .7), 0 1px 3px rgba(17, 39, 76, .18);
+  container-type: inline-size; color: #14233a; font-family: inherit; text-align: left;
+}
+.dr-slab-label {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4%;
+  flex: 0 0 17%; min-height: 0; box-sizing: border-box; padding: 0 5%;
+  background: #fff; border: 1px solid rgba(20, 35, 58, .28); border-top: 3px solid #14233a; border-radius: 3px;
+  font-size: 9px; font-size: clamp(6px, 8.5cqw, 15px); line-height: 1.1; overflow: hidden;
+}
+/* Host pages style their own spans and text colours; the drawn label keeps its own. */
+.dr-slab-frame .dr-slab-label > *, .dr-slab-frame .dr-slab-note { grid-area: auto; color: #14233a !important; }
+.dr-slab-grader { font-weight: 800; letter-spacing: .04em; }
+.dr-slab-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: .78em; opacity: .75; }
+.dr-slab-grade { font-size: 1.35em; font-weight: 800; white-space: nowrap; }
+/* A long grade ("10 BLACK LABEL", "PRISTINE 10") takes the card name's room. */
+.dr-slab-frame[data-long-grade="true"] .dr-slab-name { display: none; }
+.dr-slab-frame[data-long-grade="true"] .dr-slab-label { grid-template-columns: auto minmax(0, 1fr); }
+.dr-slab-frame[data-long-grade="true"] .dr-slab-grade { font-size: .82em; text-align: right; overflow: hidden; text-overflow: ellipsis; }
+.dr-slab-window {
+  flex: 1 1 auto; min-height: 0; display: grid; place-items: center; overflow: hidden;
+  border-radius: 4px; background: rgba(20, 35, 58, .06); box-shadow: inset 0 0 0 1px rgba(20, 35, 58, .12);
+}
+.dr-slab-window > * { grid-area: 1 / 1; width: 100%; height: 100%; min-height: 0; max-height: 100%; }
+.dr-slab-art { display: grid; place-items: center; position: relative; overflow: hidden; }
+.dr-slab-art > * { grid-area: 1 / 1; }
+.dr-slab-frame .dr-slab-art > img { width: 100%; height: 100%; max-width: 100%; max-height: 100%; object-fit: contain; }
+.dr-slab-note {
+  flex: 0 0 auto; text-align: center; font-size: 8px; font-size: clamp(6px, 6.5cqw, 11px); line-height: 1.2;
+  letter-spacing: .06em; text-transform: uppercase; font-weight: 700; opacity: .7;
+}
+/* Hosts with no fixed height (the item page's picture): size the case by width instead. */
+.owner-item-art.dr-slab-host, body.premium-hub .owner-item-art.dr-slab-host { background: transparent !important; }
+.owner-item-art.dr-slab-host > .dr-slab-frame { height: auto; width: min(100%, 176px); margin: 10px 0; }
+.owner-item-dialog.is-listing .owner-item-art.dr-slab-host > .dr-slab-frame { width: min(100%, 78px); margin: 4px 0; }
+/* The scanner's picture boxes are card shaped (5:7); a slab is taller, so the case is drawn a little narrower. */
+.dr-scanner .dr-slab-host { background: transparent; }
+
+/* "See it graded" on a raw card's page. */
+.dr-grade-choices { margin: 12px 0 0; }
+.dr-grade-choices h4 { margin: 0 0 8px; font-size: .82rem; }
+.dr-grade-choice-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.dr-grade-choice {
+  appearance: none; display: grid; gap: 2px; min-width: 84px; min-height: 44px; padding: 7px 10px; cursor: pointer;
+  border: 1px solid #cfdae7; border-radius: 10px; background: transparent; color: inherit; font: inherit; text-align: left;
+}
+.dr-grade-choice[aria-pressed="true"] { border-color: #14233a; box-shadow: inset 0 0 0 1px #14233a; }
+.dr-grade-choice:focus-visible { outline: 2px solid #1f7bf2; outline-offset: 2px; }
+.dr-grade-choice-name { font-weight: 800; font-size: .8rem; }
+.dr-grade-choice-value { font-size: .78rem; opacity: .8; }
+.dr-grade-choice-shown { margin: 8px 0 0; font-size: .78rem; min-height: 1.2em; overflow-wrap: anywhere; }
+body.premium-hub .dr-grade-choice { border-color: var(--hub-line, #cfdae7); }
+body.premium-hub .dr-grade-choice[aria-pressed="true"] { border-color: currentColor; box-shadow: inset 0 0 0 1px currentColor; }

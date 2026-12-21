@@ -11,9 +11,11 @@ window.DropRateReferenceValue = Object.freeze({
   // Estimate methods that may display as a labelled, totalled value: the UK
   // eBay asking average checked against Cardmarket (owner rule, 28 Nov 2026)
   // and the Cardmarket EU guide.
-  euGuideMethods: Object.freeze(["UK_ASKING_AVERAGE_V1", "CATALOGUE_CARDMARKET_V1", "CARDMARKET_CATALOGUE_GUIDE"]),
+  // 21 Dec 2026 (owner decision, slab_display.py): a graded card's own UK asking average for its exact grader and
+  // grade (UK_GRADED_ASKING_V1) is its value and is totalled, shown as the figure only like the others.
+  euGuideMethods: Object.freeze(["UK_ASKING_AVERAGE_V1", "UK_GRADED_ASKING_V1", "CATALOGUE_CARDMARKET_V1", "CARDMARKET_CATALOGUE_GUIDE"]),
   isAskingAverage(ref) {
-    return Boolean(ref) && ref.method === "UK_ASKING_AVERAGE_V1";
+    return Boolean(ref) && ["UK_ASKING_AVERAGE_V1", "UK_GRADED_ASKING_V1"].includes(ref.method);
   },
   ukEuEstimate(ref) {
     if (!ref || !["UK_EU_MARKET_ESTIMATE", "CATALOGUE_GUIDE"].includes(ref.status)

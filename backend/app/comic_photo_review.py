@@ -14,6 +14,7 @@ from .channel_sync_wakeup import request_shopify_sync
 from .comic_listing_preparation import (_shopify, _photo_preview_url, _receipt_identity_matches,
                                         _finish_photo_import)
 from .db import user_connection
+from .scan_photo_rule import REFUSAL as SCAN_PHOTO_REFUSAL, is_scan_photo, scan_photo_sql
 
 
 router = APIRouter(prefix="/api/v1/shopify", tags=["seller-photo-review"],
@@ -70,6 +71,7 @@ async def comic_photo_review_queue(request: Request,
             """ + REVIEW_SCOPE_SQL + """
               and m.approval_status='PENDING'
               and i.status in ('DRAFT','INSPECTION','APPROVED')
+              and not """ + scan_photo_sql("m") + """
             order by m.created_at,m.id limit 100""")
     return jsonable_encoder({"items": [dict(row) for row in rows]})
 
@@ -87,6 +89,7 @@ async def physical_photo_review_queue(request: Request,
             """ + PHYSICAL_REVIEW_SCOPE_SQL + """
               and m.approval_status='PENDING' and m.source_status='ACTIVE'
               and i.status in ('DRAFT','INSPECTION','APPROVED')
+              and not """ + scan_photo_sql("m") + """
             order by m.created_at,m.id limit 100""")
     items = []
     for row in rows:
@@ -207,6 +210,8 @@ async def _decide_photo(asset_id, payload, request, user, *, comic_only):
         expected_context = ("SEALED_PRODUCT" if asset.get("product_type") in {"SEALED", "COLLECTION"} else
                             "GRADED_SLAB" if asset["grading_company"] and asset["grade"] else "RAW_UNSLEEVED")
         if payload.decision == "APPROVE":
+            if is_scan_photo(asset):
+                raise HTTPException(409, SCAN_PHOTO_REFUSAL)
             item_identity = {**asset, "catalogue_id": asset.get("physical_catalogue_id")}
             if not comic_only and not _receipt_identity_matches(asset, item_identity):
                 raise HTTPException(409, "Item identity changed after capture. Request a new photograph of the confirmed item.")

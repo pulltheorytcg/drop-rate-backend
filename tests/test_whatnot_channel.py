@@ -28,6 +28,9 @@ from app.whatnot_client import WhatnotApiError, WhatnotClient
 from test_media_resolver import _asset, _item
 from whatnot_fake import SELLER_ID, TOKEN, WEBHOOK_SECRET, FakeWhatnot, sign
 
+# A seller's own photo that did not come from the scanner (scan_photo_rule.py).
+SELLER_PHOTO = '{"filename": "own-photo.jpg"}'
+
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "backend" / "app"
 MIGRATIONS = ROOT / "database" / "migrations"
@@ -520,7 +523,7 @@ def test_an_order_with_no_lines_is_refused():
 def scan_photo(side="FRONT", asset_id="scan"):
     photo = _asset(asset_id=asset_id, scope="INVENTORY_ITEM", side=side, inventory_id="inventory-1",
                    catalogue_id=None, rights_tier=FIRST_PARTY_CAPTURE, capture_context="RAW_UNSLEEVED")
-    photo.update(owner_id="owner-a", source_type="FOUNDER_UPLOAD",
+    photo.update(owner_id="owner-a", source_type="FOUNDER_UPLOAD", source_reference=SELLER_PHOTO,
                  shopify_cdn_url=f"https://cdn.shopify.com/s/files/1/{asset_id}.jpg")
     return photo
 

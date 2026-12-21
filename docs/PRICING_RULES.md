@@ -138,6 +138,14 @@ The daily coverage receipt (`CATALOGUE_COVERAGE`, block `summary.by_line`) count
 
 A count that could not be measured is reported as not measured, never as zero. The tiers are a count only: they change no displayed price, Market Value, Store Price or total. Enforced in `backend/app/catalogue_coverage.py` (`coverage_by_line`) and `backend/app/catalogue_coverage_context.py`.
 
+## Slab value (owner decision of 21 Dec 2026)
+A graded card's value is the UK asking average for its exact printing, grader and grade, and it counts in collection totals. Behind `TCG_SLAB_ASKING_VALUE_ENABLED` (default off).
+- Grades: PSA 10, PSA 9, BGS 10, BGS 10 Black Label, CGC 10. Three or more sellers. Check no older than 14 days; older is "Historical value" and not totalled.
+- Verified UK sold prices for the exact grade (Rule 1) still come first.
+- Never the raw card's figure, another grade's, another language's or another card's.
+- It is asking evidence: payload method `UK_GRADED_ASKING_V1`, status `REFERENCE_ESTIMATE`. Totals include it within "of which estimates".
+- Code: `backend/app/slab_display.py`. Full note: `docs/SLAB_DISPLAY_20261221.md`.
+
 ## Worth grading (owner decision of 29 Nov 2026)
 
 A marker on raw cards, not a price. It never changes Market Value, Store Price, totals or a listing.

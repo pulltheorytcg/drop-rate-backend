@@ -32,6 +32,7 @@ from .manual_collectible_identity import FIGURE_CONDITIONS
 from .inventory_reference_values import add_shared_reference_values
 from .drop_rate_estimate_display import add_to_inventory_items
 from .inventory_reference_media import add_shared_inventory_media, is_graded_item
+from . import slab_display
 from .book_research import add_saved_book_artwork
 from .media_resolver import resolve_storefront_media
 from .shopify_completeness import shipping_profile_key
@@ -416,6 +417,10 @@ async def details(inventory_id: UUID, request: Request,
         from .football_prices import add_to_held_items
         await add_to_held_items(connection, [item])
         await add_grading_checks(connection, [item], getattr(request.app.state, "settings", None))
+        # 21 Dec 2026 (slab_display.py, both switches default off): a slab with no real photo is
+        # drawn as one, and a raw card offers "see it as PSA 10". Display only.
+        await slab_display.add_slab_illustrations(connection, [item])
+        await slab_display.add_grade_choices(connection, [item])
         copies = await connection.fetch(COPIES_SQL, inventory_id, access["owner_id"])
     item["seller_approval_available"] = sealed_seller_candidate(item)
     item["is_consignment"] = access.get("owner_type", item.get("owner_type")) == "CONSIGNOR"
@@ -432,7 +437,8 @@ async def details(inventory_id: UUID, request: Request,
 async def reference_image(inventory_id: UUID, request: Request,
                           user: Annotated[AuthenticatedUser, Depends(require_user)],
                           access: Annotated[dict, Depends(require_owner_portal_request)],
-                          stand_in: Literal["japanese"] | None = None):
+                          stand_in: Literal["japanese"] | None = None,
+                          slab_illustration: Literal["1"] | None = None):
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
         row = await connection.fetchrow("""select i.id,i.catalogue_id,i.language,p.product_type,
             i.grading_company,i.grade,i.certificate_number
@@ -444,6 +450,10 @@ async def reference_image(inventory_id: UUID, request: Request,
         item = dict(row)
         await add_reference_artwork(connection, [item], football=False)
         stand_in_url = football = None
+        # 21 Dec 2026: the card art behind a drawn slab (slab_display.py; switch default off).
+        # Asked for by name only, for a graded card; it never becomes reference_image_url.
+        illustration_url = (await slab_display.illustration_art_url(connection, item)
+                            if slab_illustration == "1" and is_graded_item(item) else None)
         if not item.get("reference_image_url") and stand_in == "japanese" and not is_graded_item(item):
             stand_in_url = await japanese_stand_in_url(connection, item.get("catalogue_id"))
         if (not item.get("reference_image_url") and not stand_in_url and not is_graded_item(item)
@@ -467,9 +477,10 @@ async def reference_image(inventory_id: UUID, request: Request,
         return Response(data, media_type="image/webp", headers={
             "Cache-Control": "private, max-age=300", "Vary": "Authorization",
             "X-Drop-Rate-Image": "REFERENCE_ONLY", "X-Content-Type-Options": "nosniff"})
-    if not item.get("reference_image_url") and not stand_in_url:
+    if not item.get("reference_image_url") and not stand_in_url and not illustration_url:
         raise HTTPException(404, "No exact reference image is available")
-    payload, failure = await browse_reference_image(item.get("reference_image_url") or stand_in_url, size="grid",
+    payload, failure = await browse_reference_image(
+        item.get("reference_image_url") or stand_in_url or illustration_url, size="grid",
                                                     thumbnail_fetch=reference_thumbnail)
     if payload is None:
         # The provider has no usable picture: the same answer as no reference at all (20 Dec 2026).
@@ -478,6 +489,8 @@ async def reference_image(inventory_id: UUID, request: Request,
         raise HTTPException(502, "Reference image is temporarily unavailable",
                             headers={"Retry-After": str(failure.retry_after if failure else 2)})
     headers = {"Cache-Control": "private, max-age=300", "Vary": "Authorization", "X-Drop-Rate-Image": "REFERENCE_ONLY"}
+    if illustration_url and not item.get("reference_image_url"):
+        headers["X-Drop-Rate-Image"] = "SLAB_ILLUSTRATION_ART"   # drawn in a slab by the app; never listing media
     if stand_in_url and not item.get("reference_image_url"):
         headers["X-Picture-Language"] = "Japanese"      # the collection labels it "Japanese version shown"
     return Response(payload.data, media_type=payload.content_type, headers=headers)

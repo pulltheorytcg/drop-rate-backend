@@ -6,6 +6,7 @@ from typing import Any, Mapping
 from urllib.parse import urlsplit
 
 from .language import clean_language
+from .scan_photo_rule import is_scan_photo
 
 
 DEFAULT_PHYSICAL_PHOTO_THRESHOLD_MINOR = 5_000
@@ -199,6 +200,8 @@ def _inventory_capture_candidates(
         and _text(asset.get("scope")) == "INVENTORY_ITEM"
         and _text(asset.get("inventory_id")) == inventory_id
         and _text(asset.get("rights_tier")) == FIRST_PARTY_CAPTURE
+        # Owner rule 21 Dec 2026: a scan photo is never a listing picture.
+        and not is_scan_photo(asset)
     ]
     if product_type in {"CARD", "COMIC"} and _text(item.get("grading_company")) and _text(item.get("grade")):
         # Raw-card/reference captures cannot prove the photographed graded slab.
@@ -553,6 +556,7 @@ def _ebay_physical_candidates(
         and _text(asset.get("inventory_id")) == inventory_id
         and _text(asset.get("owner_id")) == owner_id
         and _text(asset.get("source_type")) in _FIRST_PARTY_SOURCES
+        and not is_scan_photo(asset)
         and _text(asset.get("rights_tier")) == FIRST_PARTY_CAPTURE
         and _text(asset.get("media_kind")) == "IMAGE"
         and _text(asset.get("side")) in {"FRONT", "BACK"}
