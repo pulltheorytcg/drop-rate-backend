@@ -370,3 +370,19 @@ def test_the_module_reads_and_never_writes():
     source = Path(slabs.__file__).read_text().casefold()
     for word in ("insert into", "update tcg", "delete from", ".execute(", "httpx", "media_assets"):
         assert word not in source, word
+
+
+def test_scanner_is_told_the_slab_view_is_on_only_when_a_switch_is(monkeypatch):
+    """Off: the scanner asks nothing (CI browser journey: no request before the seller saves)."""
+    import inspect
+
+    from app import recognition
+
+    source = inspect.getsource(recognition.recognition_status)
+    assert 'scan_settings["slab_view"] = slab_display.value_enabled() or slab_display.picture_enabled()' in source
+    monkeypatch.delenv(slabs.VALUE_SETTING, raising=False)
+    monkeypatch.delenv(slabs.PICTURE_SETTING, raising=False)
+    assert not (slabs.value_enabled() or slabs.picture_enabled())
+    scanner = (Path(__file__).resolve().parents[1] / "backend/app/static/scanner-flow.js").read_text()
+    assert "this.slabViewOn = settings.slab_view === true;" in scanner
+    assert "if (this.slabViewOn !== true ||" in scanner

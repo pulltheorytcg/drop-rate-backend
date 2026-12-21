@@ -215,13 +215,14 @@ function hub({withFrame=true}={}){
   catalogue_label:{card_name:'Eevee',card_number:'078',set_name:'SV5a',language:'Japanese'},catalogue_search_seed:'078'};
  const ROW={key:'c:'+CARD,catalogue_id:CARD,product_type:'CARD',game:'Pokemon',name:'Eevee',set_name:'SV5a',card_number:'078/066',
   variant:'Holofoil',language:'Japanese',system_code:'POKEMON_TCG',source_kind:'CATALOGUE',market_value_minor:250};
- async function slabSheet(view,{withFrame=true}={}){
+ async function slabSheet(view,{withFrame=true,on=true}={}){
   const dom=new JSDOM('<button id="launch">Scan</button>',{url:'https://example.test',runScripts:'outside-only',pretendToBeVisual:true}),w=dom.window;
   w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};w.HTMLDialogElement.prototype.close=function(){this.open=false;};
   w.HTMLMediaElement.prototype.play=async()=>{};w.URL.createObjectURL=()=>'blob:preview';w.URL.revokeObjectURL=()=>{};w.fetch=async()=>({ok:false});
   w.eval(priceSource);if(withFrame)w.eval(frameSource);w.eval(scannerSource);
   const calls=[];
   const scanner=new w.DropRateScanner.Scanner({role:'seller',session:()=>({access_token:'t',user:{id:'account-a'}}),
+   scanSettings:async()=>({scan_settings:on===null?{}:{slab_view:on}}),
    request:async(url,options={})=>{calls.push({url,...options});
     if(url.endsWith('/grading-certificates/scan'))return SLAB;
     if(url.includes('/slab-suggestions?'))return {items:[ROW]};
@@ -266,6 +267,14 @@ function hub({withFrame=true}={}){
   assert.equal(f.sheet().querySelector('.dr-scan-result-value').textContent,value);
   assert.match(f.sheet().querySelector('.dr-scan-photo-pair').textContent,/Card art · not slab photo/);
   assert.equal(f.views().length,1,'a refused read is not asked again');
+  f.finish();checks++;
+ }
+ // Switched off on the server (or an older server that says nothing): the scanner asks nothing and draws nothing.
+ for(const on of [false,null,'true']){
+  const f=await slabSheet(async()=>({illustration:true,value:{status:'VALUE',value_minor:46500}}),{on});
+  assert.equal(f.views().length,0,'nothing is asked while the slab view is off');
+  assert.equal(f.sheet().querySelector('.dr-slab-frame'),null);
+  assert.equal(f.sheet().querySelector('.dr-scan-result-value').textContent,'No value yet for this grade');
   f.finish();checks++;
  }
  console.log(`slab-frame: ${checks} checks passed`);

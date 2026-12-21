@@ -484,7 +484,7 @@ window.DropRateScanner = (() => {
     && !item.slab?.conflicts?.length;
   /* 21 Dec 2026 (owner decision; server slab_display.py, both switches default off): a slab is shown as a slab and
      with its own value before it is added. One read per exact card, grader and grade
-     (GET /api/v1/grading-certificates/slab-view); while switched off the route answers 404 and nothing changes.
+     (GET /api/v1/grading-certificates/slab-view); asked only when the scan settings say slab_view is on, so switched off nothing is asked.
      The value is that exact grade's own figure, never the raw card's. */
   const slabViews = new Map();
   const slabViewKey = item => graded(item) && item.grading_company && item.grade && selected(item)
@@ -1858,8 +1858,12 @@ window.DropRateScanner = (() => {
         this.gate = gateSettings(settings.capture_gate);
         if (this.gate && this.stream) this.selectLens().then(reopened => { if (!reopened) this.applyDistance(this.cameraRevision); });
         applyCaptureSettings(settings.capture);
+        // 21 Dec 2026: the slab view (drawn slab, slab value) is asked for only when the server says it is on.
+        this.slabViewOn = settings.slab_view === true;
         this.settingsSource = "server";
         if (!this.destroyed) this.drainRecognition();
+        // Scans read before the settings arrived: draw them again now. A drawing fault is never a settings fault.
+        if (this.slabViewOn && !this.destroyed && this.items?.length) { try { this.render(); this.slabSheetRefresh(); } catch (_) { /* next redraw */ } }
       }).catch(error => {
         // Keep the safe defaults (two at a time, no quick match), but say so: in the scanner's events, on every
         // scan's timing, and on the founder marker. 8 Dec 2026: /status failed for 19 hours and nobody knew.
@@ -4367,7 +4371,7 @@ window.DropRateScanner = (() => {
        tiles are redrawn and the open sheet's picture and price are updated in place, so nothing being typed is lost. */
     slabViewWanted(source) {
       const key = slabViewKey(source);
-      if (!key || slabViews.has(key) || ["queued", "processing"].includes(source.status)) return;
+      if (this.slabViewOn !== true || !key || slabViews.has(key) || ["queued", "processing"].includes(source.status)) return;
       const entry = {data: null}; slabViews.set(key, entry);
       const [catalogue, company, grade] = key.split("|");
       const query = new URLSearchParams({grading_company: company, grade});

@@ -119,6 +119,7 @@ from .recognition_vision import (
 )
 from .settings import get_settings
 from .recognition_scan_photos import schedule_keep as schedule_scan_photo_keep
+from . import slab_display
 from .recognition_capture_quality import CaptureQuality, schedule_record as schedule_capture_quality
 from .free_number_reader import schedule_shadow as schedule_free_reader_shadow
 from . import free_first
@@ -806,6 +807,8 @@ async def recognition_status(
     # 8 Dec 2026: the early sheet, founder and listed test accounts only (the free read runs for them only).
     if scan_settings.get("free_first_early") and not await _founder_scanner(request, _user, settings):
         scan_settings["free_first_early"] = False
+    # 21 Dec 2026: the scanner asks for the slab view only when one of its two switches is on.
+    scan_settings["slab_view"] = slab_display.value_enabled() or slab_display.picture_enabled()
     return {
         "configured": bool(settings.openai_api_key),
         "engine_version": ENGINE_VERSION,
