@@ -14,6 +14,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response
 
 from . import english_display
+from .scan_photo_rule import scan_photo_sql
 from .access_control import require_platform_admin_request
 from .ownership import current_owner as _owner
 from .auth import AuthenticatedUser, require_user
@@ -522,6 +523,8 @@ async def list_inventory(
                   and ma.rights_status='VERIFIED'
                   and ma.approval_status in ('PENDING','APPROVED')
                   and coalesce(ma.shopify_cdn_url,ma.public_source_url) is not null
+                  -- Owner rule 21 Dec 2026: a scan photo is never shown outside the scanner.
+                  and not {scan_photo_sql("ma")}
                   and (
                     (ma.scope='INVENTORY_ITEM' and ma.inventory_id=i.id)
                     or

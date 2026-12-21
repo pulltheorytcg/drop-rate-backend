@@ -5,6 +5,9 @@ import pytest
 
 from app import inventory_reference_media as media, owner_inventory
 
+# A seller's own photo that did not come from the scanner (scan_photo_rule.py).
+SELLER_PHOTO = '{"filename": "own-photo.jpg"}'
+
 
 @pytest.mark.asyncio
 async def test_reference_artwork_skips_graded_cards_and_books_without_lookup():
@@ -27,7 +30,7 @@ async def test_shared_response_preserves_exact_slab_and_clears_raw_fields(monkey
         return [dict(inventory_id=item['id'], scope='INVENTORY_ITEM' if slab_photo else 'CANONICAL_CARD',
                      capture_context='GRADED_SLAB' if slab_photo else None, approval_status='APPROVED',
                      rights_tier='FIRST_PARTY_CAPTURE' if slab_photo else 'STOREFRONT_ALLOWED',
-                     source_type='FOUNDER_UPLOAD' if slab_photo else 'OFFICIAL_PROVIDER',
+                     source_type='FOUNDER_UPLOAD' if slab_photo else 'OFFICIAL_PROVIDER', source_reference=SELLER_PHOTO,
                      source_provider='Drop Rate' if slab_photo else 'PSA',
                      shopify_cdn_url='https://cdn.shopify.com/slab.jpg')]
     monkeypatch.setattr(media, 'shared_media_assets', assets)
@@ -45,7 +48,7 @@ async def test_shared_response_preserves_exact_slab_and_clears_raw_fields(monkey
     {'rights_tier': 'MARKETPLACE_NATIVE_ONLY', 'source_provider': 'ACE',
      'source_type': 'OFFICIAL_PROVIDER'},
     {'rights_tier': 'FIRST_PARTY_CAPTURE', 'source_type': 'OFFICIAL_PROVIDER'},
-    {'rights_tier': 'FIRST_PARTY_CAPTURE', 'source_type': 'FOUNDER_UPLOAD',
+    {'rights_tier': 'FIRST_PARTY_CAPTURE', 'source_type': 'FOUNDER_UPLOAD', 'source_reference': SELLER_PHOTO,
      'approval_status': 'PENDING'},
 ])
 async def test_wrong_grader_or_unapproved_shopify_file_never_claims_copy_photo(monkeypatch, override):
@@ -54,7 +57,7 @@ async def test_wrong_grader_or_unapproved_shopify_file_never_claims_copy_photo(m
                 reference_image_path='/reference', image_url='old-raw')
     fake = dict(inventory_id=item['id'], scope='INVENTORY_ITEM',
                 capture_context='GRADED_SLAB', approval_status='APPROVED',
-                source_type='FOUNDER_UPLOAD',rights_tier='FIRST_PARTY_CAPTURE',
+                source_type='FOUNDER_UPLOAD', source_reference=SELLER_PHOTO,rights_tier='FIRST_PARTY_CAPTURE',
                 source_provider='Drop Rate',shopify_cdn_url='https://cdn.shopify.com/slab.jpg')
     fake.update(override)
     async def assets(*args):
@@ -97,7 +100,7 @@ async def test_unapproved_provider_photo_does_not_win_over_valid_first_party_pho
                   capture_context='GRADED_SLAB',approval_status='APPROVED',
                   source_type='OFFICIAL_PROVIDER',rights_tier='INTERNAL_REFERENCE_ONLY',
                   source_provider='BGS',shopify_cdn_url='https://cdn.shopify.com/provider.jpg')
-    captured=dict(provider,source_type='CONSIGNOR_UPLOAD',rights_tier='FIRST_PARTY_CAPTURE',
+    captured=dict(provider,source_type='CONSIGNOR_UPLOAD', source_reference=SELLER_PHOTO,rights_tier='FIRST_PARTY_CAPTURE',
                   source_provider='Drop Rate',shopify_cdn_url='https://cdn.shopify.com/actual-slab.jpg')
     async def assets(*args):
         return [provider,captured]
@@ -193,7 +196,7 @@ async def test_certificate_reference_is_independent_of_other_items_in_page(monke
         source_provider=grader, shopify_cdn_url='https://cdn.shopify.com/reference.jpg')
     slab = dict(inventory_id=second['id'], scope='INVENTORY_ITEM',
         capture_context='GRADED_SLAB', approval_status='APPROVED',
-        rights_tier='FIRST_PARTY_CAPTURE', source_type='CONSIGNOR_UPLOAD',
+        rights_tier='FIRST_PARTY_CAPTURE', source_type='CONSIGNOR_UPLOAD', source_reference=SELLER_PHOTO,
         source_provider='Drop Rate', shopify_cdn_url='https://cdn.shopify.com/slab.jpg')
     selected = [reference, slab]
     if reverse_assets:
@@ -211,7 +214,7 @@ async def test_certificate_reference_is_independent_of_other_items_in_page(monke
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('invalid', [
-    {'rights_tier': 'FIRST_PARTY_CAPTURE', 'source_type': 'FOUNDER_UPLOAD'},
+    {'rights_tier': 'FIRST_PARTY_CAPTURE', 'source_type': 'FOUNDER_UPLOAD', 'source_reference': SELLER_PHOTO},
     {'source_provider': 'BGS'},
     {'approval_status': 'PENDING'},
     {'rights_tier': 'MARKETPLACE_NATIVE_ONLY'},
@@ -236,7 +239,7 @@ async def test_other_items_valid_certificate_cannot_authorize_invalid_raw_photo(
 async def test_newer_raw_capture_cannot_hide_existing_approved_slab(monkeypatch):
     item={'id':uuid4(),'grading_company':'PSA','grade':'10'}
     slab={'inventory_id':item['id'],'scope':'INVENTORY_ITEM','capture_context':'GRADED_SLAB',
-          'approval_status':'APPROVED','source_type':'FOUNDER_UPLOAD','rights_tier':'FIRST_PARTY_CAPTURE',
+          'approval_status':'APPROVED','source_type':'FOUNDER_UPLOAD', 'source_reference': SELLER_PHOTO,'rights_tier':'FIRST_PARTY_CAPTURE',
           'shopify_cdn_url':'https://cdn.shopify.com/actual-slab.jpg'}
     raw={**slab,'capture_context':'RAW_UNSLEEVED','shopify_cdn_url':'https://cdn.shopify.com/raw.jpg'}
     async def assets(*args):return [raw,slab]
@@ -249,7 +252,7 @@ async def test_newer_raw_capture_cannot_hide_existing_approved_slab(monkeypatch)
 async def test_sealed_item_rejects_a_raw_card_photo_even_when_item_bound(monkeypatch):
     item={'id':uuid4(),'product_type':'SEALED'}
     raw={'inventory_id':item['id'],'scope':'INVENTORY_ITEM','capture_context':'RAW_UNSLEEVED',
-         'approval_status':'APPROVED','source_type':'FOUNDER_UPLOAD','rights_tier':'FIRST_PARTY_CAPTURE',
+         'approval_status':'APPROVED','source_type':'FOUNDER_UPLOAD', 'source_reference': SELLER_PHOTO,'rights_tier':'FIRST_PARTY_CAPTURE',
          'shopify_cdn_url':'https://cdn.shopify.com/raw-card.jpg'}
     async def assets(*args):return [raw]
     monkeypatch.setattr(media,'shared_media_assets',assets)

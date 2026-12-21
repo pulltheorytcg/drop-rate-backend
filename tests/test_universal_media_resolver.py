@@ -12,6 +12,9 @@ from app.media_resolver import (
 )
 from test_media_resolver import _asset, _item
 
+# A seller's own photo that did not come from the scanner (scan_photo_rule.py).
+SELLER_PHOTO = '{"filename": "own-photo.jpg"}'
+
 
 def physical(*, side="FRONT", owner="owner-a", inventory="inventory-1",
              asset_id="photo", context="RAW_UNSLEEVED"):
@@ -21,7 +24,7 @@ def physical(*, side="FRONT", owner="owner-a", inventory="inventory-1",
         rights_tier=FIRST_PARTY_CAPTURE, capture_context=context,
     )
     value.update(
-        owner_id=owner, source_type="FOUNDER_UPLOAD",
+        owner_id=owner, source_type="FOUNDER_UPLOAD", source_reference=SELLER_PHOTO,
         shopify_cdn_url=f"https://cdn.shopify.com/s/files/1/{asset_id}.jpg",
     )
     return value

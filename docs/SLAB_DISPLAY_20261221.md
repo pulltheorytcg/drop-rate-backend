@@ -68,7 +68,7 @@ Raw, PSA 10, PSA 9, BGS 10, BGS 10 Black Label, CGC 10, each with its value or "
 
 For a graded card the app now tries, in this order:
 
-1. **Our own stored slab picture** (seller's photo, or a grader photo already saved).
+1. **A stored slab picture**: the grader's photo we already hold. Never a scan photo (see below). A seller's own photo counts only if it did not come from the scanner and staff approved it.
 2. **The grader's own photo, shown live** from its certificate record: PSA and ACE only, through the existing `GET /api/v1/grading-certificates/official-picture` route. The item payload carries `slab_grader_picture_path` when the grader is PSA or ACE, a certificate number is recorded and nothing is stored. Nothing new is stored. Needs `TCG_SLAB_OFFICIAL_PICTURE_ENABLED`; PSA also needs `TCG_PSA_DEVELOPER_ENABLED` and `TCG_PSA_CACHE_ENABLED`.
 3. **The drawing**, only when the grader has no photo or the request fails.
 
@@ -88,3 +88,25 @@ The page caption says which one is on screen ("PSA's photo of this slab, from it
 - Railway variables were not read, so which of these switches are on in production is not confirmed.
 
 Tests: three more in `tests/test_slab_display.py` (path only for PSA or ACE with a certificate and no stored picture; none with the switch off; malformed certificate refused) and `tests/ui/slab-frame.cjs` (20): the grader's photo is tried first and the drawing appears only when it fails.
+
+## Scan photos are never shown (owner, 21 Dec, third message)
+
+"We should never display our own photos that get taken from scans. NEVER. Until I confirm in the future that we can." "The only time a scanned photo should be seen is when somebody's scanning a card and we place it next to what our recognition system recognises it as." "We should also use stock photos or photos directly from grading companies."
+
+Rule, in `backend/app/scan_photo_rule.py`. No switch: it is always on.
+
+- **What counts as a scan photo:** a seller or founder upload that the scanner attached to a saved copy. The scanner names each file `scan-<side>` and the upload records that name. An upload whose recorded name cannot be read counts as a scan photo too.
+- **Approval:** a scan photo cannot be approved and is no longer offered in the staff photo review queues. Every screen and listing reads approved photos only, so none can pick one up.
+- **Founder HQ's stock grid** was the one reader that also took photos not yet approved; it now skips scan photos.
+- **Second check:** the shared collection selector and the Shopify and eBay listing picture resolver skip scan photos even if one were marked approved.
+- **Unchanged:** the scanner still shows the photo beside the match while scanning (from the phone's memory, not from storage). Stored scan photos are not deleted or altered; they stay for recognition tuning (2 Dec decision).
+
+Production on 21 Dec (read only): 325 seller or founder photos on saved copies. The rule classes 323 as scan photos and 2 as a seller's own upload (one item). All 325 are awaiting review; none was approved, so none was on a screen or a listing before this change.
+
+Consequences to know:
+
+- A slab whose grader cannot be read automatically (BGS, CGC, TAG) has no listing picture from a scan any more. It needs photos added from the item page, or stays unlisted.
+- Comic covers photographed through the scanner are scan photos too. Comic photos chosen on the item page are not.
+- The scanner still offers "Save scan as Front photo" and stores it. That choice now leads nowhere visible; left for the owner to decide.
+
+Tests: `tests/test_scan_photo_rule.py` (35).
