@@ -248,6 +248,10 @@ async def add_shared_reference_values(connection, items: list[dict], *, now: dat
     await add_catalogue_asking_values(connection, items, now=now)
     from .inventory_catalogue_reference import add_catalogue_references
     await add_catalogue_references(connection, items, now=now)
+    # Graded cards (owner decision 21 Dec 2026, slab_display.py): the slab's own UK asking value,
+    # behind TCG_SLAB_ASKING_VALUE_ENABLED. Last, so a slab never keeps a raw card's figure.
+    from .slab_display import add_slab_values
+    await add_slab_values(connection, items, now=now)
     return items
 
 

@@ -1261,6 +1261,9 @@ async def owner_inventory(
                 item["grading_check"] = grading_summary(item["grading_check"])
         await add_reference_artwork(connection, items)
         await add_shared_inventory_media(connection, items)
+        # 21 Dec 2026 (slab_display.py, switch default off): slabs with no real photo are drawn as slabs.
+        from .slab_display import add_slab_illustrations
+        await add_slab_illustrations(connection, items)
         # English words for Japanese cards (19 Dec 2026; english_display.py): display text only.
         items = await english_display.overlay(connection, items)
 

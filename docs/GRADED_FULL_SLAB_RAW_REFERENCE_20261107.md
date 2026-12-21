@@ -1,5 +1,7 @@
 # Full-slab Collection media and reviewed raw-card fallback — 7 November 2026
 
+> **Changed 21 December 2026 (owner decision):** a slab with no real photo may now be drawn as a slab inside the app, marked "Illustration". See [SLAB_DISPLAY_20261221.md](SLAB_DISPLAY_20261221.md). Everything below about listings and real photos still holds.
+
 ## What and why
 Authenticated Founder HQ / Seller Hub Collection grid must show the **entire photographed slab** at its original aspect ratio, including grading label; the prior 90px × 126px thumbnail made genuine slab images difficult to see. Only graded cards get the taller image canvas. Raw, sealed, figures, books and list layout retain their current proportions.
 

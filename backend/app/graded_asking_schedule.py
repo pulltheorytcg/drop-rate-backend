@@ -30,6 +30,7 @@ from .database_capacity import check_database_capacity
 from .ebay_official_client import EbayApiError, EbayOfficialClient
 from .graded_asking import GRADERS, METHOD_VERSION, estimate_graded_asking
 from .grading_worth import SYSTEMS
+from . import slab_display
 from .reference_asking_backfill import LOCK_NAME, MAX_DAILY, BackfillStop, search_query
 from .reference_asking_estimator import _number_parts
 from .reference_asking_schedule import DAILY_HEADROOM, schedule_enabled
@@ -50,14 +51,16 @@ STATE_SQL = """select
  where budget_day=(clock_timestamp() at time zone 'UTC')::date"""
 
 # Raw Near Mint (or unrecorded) single cards held as stock, least recently
-# checked first, then the most valuable.
+# checked first, then the most valuable. From 21 Dec 2026 (slab_display.py) held
+# PSA, BGS and CGC slabs are looked up too, so a slab has its own asking value.
 TARGETS_SQL = """with held as (
  select i.catalogue_id,coalesce(nullif(btrim(i.language),''),p.language) as language,
   max(coalesce(i.market_value_minor,i.store_price_minor,0)) as value_hint
  from tcg.inventory_items i join tcg.catalogue_products p on p.id=i.catalogue_id
  where p.product_type='CARD' and p.game=any($1::text[])
-  and i.grading_company is null and coalesce(btrim(i.seal_status),'')=''
-  and coalesce(btrim(i.condition),'') in ('','Near Mint')
+  and coalesce(btrim(i.seal_status),'')=''
+  and ((i.grading_company is null and coalesce(btrim(i.condition),'') in ('','Near Mint'))
+    or ($4::boolean and upper(btrim(i.grading_company)) in ('PSA','BGS','BECKETT','CGC')))
   and i.status in ('DRAFT','INSPECTION','APPROVED')
  group by 1,2
 )
@@ -198,7 +201,8 @@ class Store:
 
     async def targets(self, refresh_days, limit):
         async with self.transaction():
-            rows = await self.connection.fetch(TARGETS_SQL, sorted(SYSTEMS), refresh_days, limit)
+            rows = await self.connection.fetch(TARGETS_SQL, sorted(SYSTEMS), refresh_days, limit,
+                                               slab_display.value_enabled())
         return [dict(row) for row in rows]
 
     async def references(self, card):

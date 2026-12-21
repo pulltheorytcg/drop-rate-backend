@@ -93,12 +93,38 @@ window.DropRateInventory = (() => {
     return "";
   }
 
+  /* 21 Dec 2026 (owner decision; slab-frame.js, server switch default off): a graded card with no real photo of its
+     slab is drawn as a slab: its card picture in a drawn case with the grader and grade, marked "Illustration". Only
+     what the server sent for this exact copy is used; a real slab photo always wins. Never listing media. */
+  function slabIllustration(item) {
+    const info = item?.slab_illustration;
+    if (!info || !window.DropRateSlabFrame || item.card_image_scope === "INVENTORY_ITEM") return null;
+    const grader = String(info.grading_company || "").trim(), grade = String(info.grade || "").trim();
+    if (!grader || !grade) return null;
+    const id = item.inventory_id || item.id;
+    return {grader, grade, name: item.name || "",
+      path: info.art_path === `/api/v1/owner/inventory/${id}/reference-image?slab_illustration=1` ? info.art_path : null};
+  }
+
+  /* 21 Dec 2026 (owner: "we should always have a PSA slab unless PSA don't have a picture"): a PSA or ACE slab with no
+     stored slab photo first asks for the grader's own picture of its certificate, through our own route only
+     (slab_official_picture.py). The drawing is what shows when the grader has none. */
+  function graderPicturePath(item) {
+    const path = item?.slab_grader_picture_path;
+    return typeof path === "string" && item.card_image_scope !== "INVENTORY_ITEM"
+      && /^\/api\/v1\/grading-certificates\/official-picture\?provider=(PSA|ACE)&certificate=[A-Za-z0-9-]{3,20}&side=FRONT$/.test(path)
+      && path.includes(`provider=${String(item.grading_company || "").trim().toUpperCase()}&`) ? path : null;
+  }
+
   function image(item, cls) {
     const graded = [item.grading_company, item.grade, item.certificate_number].some(value => String(value || "").trim());
     const mediaKind = slabMediaKind(item);
+    const drawn = graded ? slabIllustration(item) : null;
+    const graderPath = graded ? graderPicturePath(item) : null;
     const wrap = el("div", cls), placeholder = el("span", "owner-image-placeholder", "Loading image…");
     const img = el("img");
-    img.alt = `${item.name || "Inventory item"} ${graded
+    img.alt = drawn ? `${item.name || "Card"} drawn as a ${drawn.grader} ${drawn.grade} slab · illustration, not a photo of this slab`
+      : `${item.name || "Inventory item"} ${graded
       ? mediaKind === "CERTIFICATE_REFERENCE" ? "grading certificate reference image"
         : mediaKind === "CERTIFICATE_RAW_REFERENCE" ? "grading certificate raw card reference image, not a slab photo"
         : mediaKind === "CARD_ART_REFERENCE" ? "matching card artwork, not a slab photo"
@@ -106,6 +132,10 @@ window.DropRateInventory = (() => {
       : "reference image"}`;
     img.loading = "lazy"; img.decoding = "async"; img.referrerPolicy = "no-referrer";
     wrap.append(placeholder, img);
+    // The drawn case goes on only once the grader's own picture is known to be missing (or was never on offer).
+    let dressed = false;
+    const dress = () => { if (drawn && !dressed) dressed = window.DropRateSlabFrame.dress(wrap, drawn); return dressed; };
+    if (!graderPath) dress();
     const owner = account(), attempts = [];
     const community = !graded && window.DropRateBookArtwork?.reference(item, cls === "owner-item-art");
     const inventoryId = item.inventory_id || item.id;
@@ -126,7 +156,10 @@ window.DropRateInventory = (() => {
     // copy has no assigned asset, calling it for every card repeats ownership
     // and exact-reference lookups (often ending in a legitimate 404). Prefer
     // the already-resolved exact reference below, without guessing artwork.
-    if (validId && (item.image_url || graded)) attempts.push({path: `/api/v1/inventory/${inventoryId}/image`});
+    // A drawn slab has no slab photo to ask for: only its own card picture, from our owner-scoped route.
+    if (graderPath) attempts.push({path: graderPath, grader: true});
+    if (drawn) { if (validId && drawn.path) attempts.push({path: drawn.path}); }
+    else if (validId && (item.image_url || graded)) attempts.push({path: `/api/v1/inventory/${inventoryId}/image`});
     const reference = !graded && directUrl(item.reference_image_url);
     if (reference && reference !== direct) attempts.push({url: reference});
     const referencePath = `/api/v1/owner/inventory/${inventoryId}/reference-image`;
@@ -145,7 +178,7 @@ window.DropRateInventory = (() => {
     let index = 0, objectUrl = null, loading = false, started = false;
     const current = () => owner === account() && wrap.isConnected;
     const release = () => {if (objectUrl) {URL.revokeObjectURL(objectUrl); objectUrl = null;}};
-    const unavailable = () => {release(); img.remove(); placeholder.textContent = graded
+    const unavailable = () => {release(); img.remove(); placeholder.textContent = dress() ? "No card picture" : graded
       ? mediaKind === "CERTIFICATE_REFERENCE" ? "Certificate image unavailable"
         : mediaKind === "CERTIFICATE_RAW_REFERENCE" ? "Certificate card image unavailable"
         : mediaKind === "CARD_ART_REFERENCE" ? "Card artwork unavailable"
@@ -160,9 +193,11 @@ window.DropRateInventory = (() => {
           if (community && attempt.url === community.image_url) img.alt = `${item.name || "Book"} community cover reference; cover may vary`;
           img.src = attempt.url; return;
         }
+        if (!attempt.grader) dress();
         loading = true;
         try {
-          const get = token => fetch(attempt.path, {headers: {Authorization: `Bearer ${token}`}, cache: "no-store"});
+          // The grader's picture keeps our route's own one-day private browser cache, so a page of slabs is not re-asked.
+          const get = token => fetch(attempt.path, {headers: {Authorization: `Bearer ${token}`}, cache: attempt.grader ? "default" : "no-store"});
           let response = await get(state.session.access_token);
           if (response.status === 401 && current()) {
             const token = await refreshSession();
@@ -174,6 +209,11 @@ window.DropRateInventory = (() => {
           if (!current()) return;
           if (!/^image\/(png|jpeg|webp)$/.test(blob.type) || blob.size > 12 * 1024 * 1024) throw new Error("Invalid image response");
           objectUrl = URL.createObjectURL(blob); img.src = objectUrl;
+          if (attempt.grader) {
+            const grader = String(item.grading_company).trim().toUpperCase();
+            img.alt = `${item.name || "Card"} · ${grader}'s photo of this slab`; wrap.dataset.graderPicture = grader;
+            wrap.dispatchEvent(new CustomEvent("dr:grader-picture", {bubbles: true, detail: {grader}}));
+          }
           if (attempt.standIn && response.headers.get("x-picture-language") === attempt.standIn) {
             const label = document.createElement("span");
             label.className = "owner-item-stand-in"; label.textContent = "Japanese version shown";
@@ -747,8 +787,13 @@ window.DropRateInventory = (() => {
           ? `${safeText(item.card_image_source_provider, "Grading service")} certificate card image · not a slab photo or listing media`
           : slabKind === "CARD_ART_REFERENCE"
           ? "Matching card artwork · not this slab's photo or listing media"
+          : slabIllustration(item)
+          ? `Illustration of this ${slabIllustration(item).grader} ${slabIllustration(item).grade} slab · not a photo. Add your own slab photo before selling.`
           : "Add a photo of this slab")
       : item.image_url ? "Item image" : "Reference image · not a photo of your copy"));
+    figure.addEventListener("dr:grader-picture", event => {
+      figure.querySelector("figcaption").textContent = `${event.detail.grader}'s photo of this slab, from its certificate record`;
+    });
     const community = window.DropRateBookArtwork?.reference(item, true);
     if (community && !item.image_url && !item.reference_image_path) figure.append(window.DropRateBookArtwork.credit(community));
     const identity = el("div");
@@ -798,7 +843,7 @@ window.DropRateInventory = (() => {
       list.append(pair);
     }
     facts.append(list); content.append(facts);
-    graderPicture(item, content);
+    if (!graderPicturePath(item)) graderPicture(item, content);   // otherwise the main picture above already is the grader's
     // 7 Dec 2026 (#1464): a card in finish "Unknown" is never priced; one tap sets its finish.
     if (active(item) && window.DropRateFinishPick?.needed(item)) {
       const finish = el("section", "owner-item-section owner-item-finish");
@@ -817,6 +862,18 @@ window.DropRateInventory = (() => {
     if (window.DropRateReferenceValue?.isHistorical(item))
       values.append(el("small", "owner-item-historical-label", "Historical value"));
     content.append(values);
+    // 21 Dec 2026 (slab-frame.js): a raw card can be looked at "as a PSA 10": the picture is drawn in a slab and that
+    // grade's value is shown. A view only: nothing is saved, the copy stays ungraded and its own value line is unchanged.
+    const gradeChoices = listingIntent ? null : window.DropRateSlabFrame?.choices(item, {money: formatMoney, pick: choice => {
+      const art = figure.querySelector(".owner-item-art"), caption = figure.querySelector("figcaption");
+      if (!art || !caption) return;
+      caption.dataset.own ??= caption.textContent;
+      window.DropRateSlabFrame.undress(art);
+      const drawnAs = choice.key !== "RAW" && item.grade_choices.illustration === true
+        && window.DropRateSlabFrame.dress(art, {grader: choice.grading_company, grade: choice.grade, name: item.name});
+      caption.textContent = drawnAs ? `Shown as ${choice.label} · illustration, not a photo of your card` : caption.dataset.own;
+    }});
+    if (gradeChoices) content.append(gradeChoices);
     const gradingPanel = window.DropRateGrading?.panel(item.grading_check, formatMoney);
     if (gradingPanel) content.append(gradingPanel);
     const marketMinor = window.DropRateReferenceValue?.marketMinor(item) ?? null;

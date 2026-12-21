@@ -145,6 +145,8 @@ For graded cards:
 
 Do not generate fake slab images.
 
+Owner decision, 21 December 2026: inside the app only, a graded card with no slab photo may be drawn as a slab (page markup marked "Illustration", `docs/SLAB_DISPLAY_20261221.md`). It is never an image file, a media asset, a listing picture or evidence of the physical slab. Listings still need real slab photos.
+
 Respect media rights and provenance.
 
 ## 11. Shopify

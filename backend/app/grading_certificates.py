@@ -8,7 +8,9 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Annotated, Any, Literal
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request
+from uuid import UUID
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 
 from .auth import AuthenticatedUser, require_user
@@ -1097,6 +1099,31 @@ async def grading_qr_resolve(
         "requires_provider_verification": True,
         "requires_human_confirmation": True,
     }
+
+
+@router.get("/slab-view")
+async def grading_slab_view(
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(require_user)],
+    grading_company: Annotated[str, Query(min_length=1, max_length=40)],
+    grade: Annotated[str, Query(min_length=1, max_length=40)],
+    catalogue_id: UUID | None = None,
+) -> dict[str, Any]:
+    """How the scanner shows a slab before it is added (owner decision 21 Dec 2026, slab_display.py):
+    whether to draw it as a slab, and its value for this exact printing, grader and grade.
+
+    Read only (the stored UK asking check). 404 while both switches are off, so the scanner shows
+    what it showed before.
+    """
+    from . import slab_display  # noqa: PLC0415
+    if not (slab_display.value_enabled() or slab_display.picture_enabled()):
+        raise HTTPException(status_code=404, detail="Not found")
+    value = None
+    async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id) as connection:
+        await _owner(connection)
+        if slab_display.value_enabled() and catalogue_id is not None:
+            value = await slab_display.scan_slab_value(connection, catalogue_id, grading_company, grade)
+    return jsonable_encoder({"illustration": slab_display.picture_enabled(), "value": value})
 
 
 @router.post("/scan")

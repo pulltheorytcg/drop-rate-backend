@@ -482,8 +482,21 @@ window.DropRateScanner = (() => {
   const gradeValid = item => graders.includes(item.grading_company) && gradeOptions(item.grading_company).includes(item.grade)
     && certificateValid(item)
     && !item.slab?.conflicts?.length;
+  /* 21 Dec 2026 (owner decision; server slab_display.py, both switches default off): a slab is shown as a slab and
+     with its own value before it is added. One read per exact card, grader and grade
+     (GET /api/v1/grading-certificates/slab-view); while switched off the route answers 404 and nothing changes.
+     The value is that exact grade's own figure, never the raw card's. */
+  const slabViews = new Map();
+  const slabViewKey = item => graded(item) && item.grading_company && item.grade && selected(item)
+    ? [selected(item).catalogue_id || "", item.grading_company, item.grade].join("|") : null;
+  const slabView = item => { const key = slabViewKey(item); return key ? slabViews.get(key)?.data || null : null; };
+  const slabValueOf = item => {
+    const value = slabView(item)?.value;
+    return value?.status === "VALUE" && Number.isSafeInteger(value.value_minor) && value.value_minor > 0 ? value.value_minor : null;
+  };
   // A raw reference valuation is never a quote for a different grader/grade.
-  const valueOf = item => koreanOnly(item) ? null : graded(item) ? item.savedGradedValue ?? null : selected(item)?.market_value_minor ?? null;
+  const valueOf = item => koreanOnly(item) ? null : graded(item) ? item.savedGradedValue ?? slabValueOf(item)
+    : selected(item)?.market_value_minor ?? null;
   // Catalogue guides and historical quotes remain labelled display evidence;
   // valueOf deliberately excludes historical amounts from scan totals.
   /* Video review 4 Dec: a wrong card's price was shown with confidence (Black
@@ -508,6 +521,7 @@ window.DropRateScanner = (() => {
     return Boolean(read.length && shown) && !read.some(key => shown.includes(key) || key.includes(shown));
   };
   const WITHHELD_PRICE = "Price shown once you confirm the card";
+  const SLAB_ILLUSTRATION_CAPTION = "Illustration · not a photo of your slab";
   const priceText = item => koreanOnly(item) ? KOREAN_NO_PRICE : priceWithheld(item) ? WITHHELD_PRICE
     : !graded(item) && selected(item)?.shared_price && window.DropRateReferenceValue
     ? window.DropRateReferenceValue.text({reference_value: selected(item).shared_price}, money)
@@ -3940,7 +3954,10 @@ window.DropRateScanner = (() => {
         if (readBlock) row.append(readBlock);
         // Phone test 6 Dec 2026: scoring sits at the top of the result, never below the photo choice.
         if (this.scoreShown(item)) row.append(this.scoreRow(item));
-        const body = node("div", "dr-scan-review-body"); body.append(this.thumb(item, "dr-scan-review-thumb"));
+        const body = node("div", "dr-scan-review-body"), reviewThumb = this.thumb(item, "dr-scan-review-thumb");
+        // 21 Dec 2026: a slab's tile shows its card drawn as a slab (server switch; slab-frame.js).
+        if (graded(item)) { this.slabViewWanted(item); this.slabDress(reviewThumb, item); }
+        body.append(reviewThumb);
         const copy = node("div", "dr-scan-review-copy");
         copy.append(node("strong", "dr-scan-card-value", priceText(item)));
         // Plan 31 (13 Dec 2026): a card on the wanted list gets one line of text under its price. Never a step.
@@ -4346,6 +4363,42 @@ window.DropRateScanner = (() => {
       return item.slabPicture[place];
     }
 
+    /* 21 Dec 2026: asks once how this slab is shown (drawn as a slab, and its value). When the answer arrives the
+       tiles are redrawn and the open sheet's picture and price are updated in place, so nothing being typed is lost. */
+    slabViewWanted(source) {
+      const key = slabViewKey(source);
+      if (!key || slabViews.has(key) || ["queued", "processing"].includes(source.status)) return;
+      const entry = {data: null}; slabViews.set(key, entry);
+      const [catalogue, company, grade] = key.split("|");
+      const query = new URLSearchParams({grading_company: company, grade});
+      if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(catalogue)) query.set("catalogue_id", catalogue);
+      this.request("/api/v1/grading-certificates/slab-view?" + query).then(data => {
+        entry.data = {illustration: data?.illustration === true, value: data?.value || null};
+        if (!this.active()) return;
+        this.render(); this.slabSheetRefresh();
+      }).catch(() => {});       // switched off or unavailable: the scanner shows what it showed before
+    }
+
+    /* Draws the card art as a slab (slab-frame.js) when the server says so. Never a scan photo, never without a card. */
+    slabDress(thumbNode, source) {
+      const frame = window.DropRateSlabFrame;
+      if (typeof frame?.dress !== "function" || !thumbNode || !graded(source) || !selected(source)
+        || ["queued", "processing"].includes(source.status) || slabView(source)?.illustration !== true) return false;
+      return frame.dress(thumbNode, {grader: source.grading_company, grade: source.grade, name: name(source)});
+    }
+
+    slabSheetRefresh() {
+      const edit = this.edit; if (!edit || this.sheet.hidden) return;
+      const lead = {...edit.item, ...edit, selected: edit.selected, savedGradedValue: null};
+      const value = this.details.querySelector(".dr-scan-result-value");
+      if (value && edit.selected) value.textContent = valueLine(lead);
+      const art = this.details.querySelector('[data-slab-art="true"]');
+      if (art && this.slabDress(art, lead)) {
+        const caption = art.closest("figure")?.querySelector("figcaption");
+        if (caption) caption.textContent = SLAB_ILLUSTRATION_CAPTION;
+      }
+    }
+
     /* The sheet's card-art figure keeps its art until the grader's photo has loaded, then shows the photo instead. */
     slabPictureInto(figure, item, place) {
       const picture = this.slabPictureNode(item, place);
@@ -4715,7 +4768,15 @@ window.DropRateScanner = (() => {
       for (const [label, captured] of [["Your Picture", true],
         [!edit.selected ? "No verified reference artwork" : graded(edit) ? "Card art · not slab photo"
           : item.status === "matched" ? "Selected match" : "Suggested match", false]]) {
-        const figure = node("figure"); figure.append(this.thumb(item, "dr-scan-detail-thumb", edit.selected, captured), node("figcaption", "", label)); pair.append(figure);
+        const figure = node("figure"), art = this.thumb(item, "dr-scan-detail-thumb", edit.selected, captured);
+        figure.append(art, node("figcaption", "", label)); pair.append(figure);
+        // 21 Dec 2026: the chosen grader and grade draw the card as a slab (server switch; slab-frame.js), marked as
+        // an illustration. The grader's own photo below still replaces it once it has loaded.
+        if (!captured && graded(edit) && edit.selected) {
+          const shown = {...item, ...edit, selected: edit.selected, savedGradedValue: null};
+          art.dataset.slabArt = "true"; this.slabViewWanted(shown);
+          if (this.slabDress(art, shown)) figure.lastChild.textContent = SLAB_ILLUSTRATION_CAPTION;
+        }
         // 12 Dec 2026 (24-J, #1571): the grader's own photo of this slab takes the card art's place once it has loaded.
         if (!captured && graded(edit)) this.slabPictureInto(figure, item, "sheet");
       }
