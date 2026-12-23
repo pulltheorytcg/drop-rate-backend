@@ -482,6 +482,9 @@ class Settings:
     # 11 Dec 2026 (owner's yes): with scan_sell_enabled, every seller gets "Sell for £X", not only founders and the
     # listed owners. Off by default; switched on only after Sunny's own real scan works.
     scan_sell_all_sellers: bool = False
+    # Plan 32 step 2 (19 Dec 2026, pilot_access.py): founders stop getting scanner pilots automatically; a founder's
+    # account gets a pilot only when listed in that pilot's TCG_*_OWNER_IDS, like any seller. Off = today's rule.
+    pilots_list_only: bool = False
     # 7 Dec 2026 (Fable step C): the capture gate in the scanner (sharpness and card size from the
     # preview, one cue, a ready state), founder and listed test accounts only. Off by default.
     # CAPTURE_MEASURES (106 current-size scans): blur held most misses; card width share >= 1.035
@@ -916,6 +919,7 @@ class Settings:
             slab_cert_verifies_enabled=_failsafe_boolean("TCG_SLAB_CERT_VERIFIES_ENABLED", False),
             scan_sell_owner_ids=_lenient_uuid_list("TCG_SCAN_SELL_OWNER_IDS"),
             scan_sell_all_sellers=_failsafe_boolean("TCG_SCAN_SELL_ALL_SELLERS", False),
+            pilots_list_only=_failsafe_boolean("TCG_PILOTS_LIST_ONLY", False),
             recognition_auto_accept_enabled=_boolean(
                 "TCG_RECOGNITION_AUTO_ACCEPT_ENABLED", False
             ),

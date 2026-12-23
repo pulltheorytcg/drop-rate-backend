@@ -88,11 +88,14 @@ async def pre_read_allowed(connection: Any, settings: Any = None) -> bool:
     """Founder accounts, and owners listed in TCG_LIVE_PRE_READ_OWNER_IDS (6 Dec 2026).
 
     The owner tests on a seller account; listing its owner id gives it the live pre-read.
-    Every other seller is unchanged. False on any error.
+    Every other seller is unchanged. False on any error. With TCG_PILOTS_LIST_ONLY on (Plan 32 step 2),
+    founders are no longer automatic: listed accounts only.
     """
+    from .pilot_access import founders_automatic  # noqa: PLC0415
+
     settings = settings or get_settings()
     try:
-        if await connection.fetchval("select tcg.is_platform_admin()"):
+        if founders_automatic(settings) and await connection.fetchval("select tcg.is_platform_admin()"):
             return True
         listed = {str(owner_id).lower() for owner_id in (getattr(settings, "live_pre_read_owner_ids", ()) or ())}
         if not listed:

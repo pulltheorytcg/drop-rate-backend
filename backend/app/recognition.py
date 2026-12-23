@@ -776,12 +776,15 @@ async def _founder_scanner(request: Request, user: AuthenticatedUser, settings: 
 
 
 async def _capture_gate_scanner(request: Request, user: AuthenticatedUser, settings: Any) -> bool:
-    """Founder accounts, and owners listed in TCG_CAPTURE_GATE_OWNER_IDS. False on any error."""
+    """Founder accounts, and owners listed in TCG_CAPTURE_GATE_OWNER_IDS. False on any error.
+
+    With TCG_PILOTS_LIST_ONLY on (Plan 32 step 2), founders are no longer automatic: listed accounts only."""
     from .ownership import current_owner  # noqa: PLC0415
+    from .pilot_access import founders_automatic  # noqa: PLC0415
     try:
         async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id,
                                    readonly_snapshot=True) as connection:
-            if await connection.fetchval("select tcg.is_platform_admin()"):
+            if founders_automatic(settings) and await connection.fetchval("select tcg.is_platform_admin()"):
                 return True
             listed = {str(owner).lower() for owner in (getattr(settings, "capture_gate_owner_ids", ()) or ())}
             return bool(listed) and str((await current_owner(connection))["id"]).lower() in listed
