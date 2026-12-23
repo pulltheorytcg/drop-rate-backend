@@ -7,6 +7,16 @@
 - **This branch carries PRs #1690 to #1692 unchanged underneath**, so the three switches can merge as one pull request.
 - **Outstanding:** Search and add, the scan sheet (UI-5) and Shop (UI-9) are not restyled. No real-phone check.
 
+
+## 23 December 2026 — Sold eBay cards marked posted from eBay's shipping record (built, OFF)
+
+- **Why (owner, 23 Dec):** four eBay orders that were sent and delivered weeks ago still showed as waiting to post. Production had no posting record, tracking event or label for any of them; nothing in the app read eBay's shipment.
+- **Built:** `backend/app/ebay_posting_detect.py`. Every 15 minutes (and on the founder's "check deliveries" action) it reads eBay's shipping record for each sold eBay order line that has no posting record. A shipment naming the exact line, with a shipped date, writes the same posting row a hand confirmation would (shipped date, carrier, tracking number). One row per order item; a retry writes nothing. The existing rule then applies: delivered is assumed 5 days after posting unless a founder records it.
+- **Fails closed:** eBay unreadable, line not named, or no shipped date = left waiting. Reads eBay only; never writes to eBay. Tracking the table would refuse is dropped, the posting still recorded. Tracking source is stored as `SELLER` (the table has no `EBAY` value; no schema change).
+- **Switch:** `TCG_EBAY_POSTED_DETECT_ENABLED` (default off).
+- **Tests:** `tests/test_ebay_posting_detect.py` (exact line, another line of the same order, no date, bad data, provider failure, retry, clamped dates, DROP_RATE poster, switch off or unreadable, wiring).
+- **Not done:** variable not set in Railway; no live eBay read made yet, so the field names of a real eBay shipment are from eBay's documentation, not observed. Carrier "delivered" for eBay parcels is still the 5-day rule: no carrier feed.
+
 ## 23 December 2026 — UI-6: Selling as one area with three tabs, behind `TCG_UI_SELL_ENABLED` (branch `claude/ui-6-selling`, on top of UI-4; default off; no migration; not deployed, switch not turned on)
 
 - **Owner (23 Dec):** after the collect screens, build UI-6: Sales, Payouts, Settlements and Balance become one Selling area with three tabs, Orders, For sale, Payouts (approved screen `Selling`, PR #1689).

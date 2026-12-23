@@ -485,6 +485,14 @@ async def founder_refresh_deliveries(request: Request,
 
     counts = await refresh_carrier_deliveries(request.app.state.db_pool, user.user_id, request.state.request_id)
     # eBay cards have no carrier feed: the 5-day rule only (order_labels.py).
+    from .ebay_posting_detect import detect_posted_from_ebay
+    try:
+        found = await detect_posted_from_ebay(request.app.state.db_pool, user.user_id, request.state.request_id)
+        counts["ebay_posted"] = found["posted"]
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 - the delivery check below must still run
+        log.error("EBAY_POSTING_DETECT_FAILED type=%s", type(exc).__name__)
     from .order_labels import refresh_ebay_deliveries
     ebay = await refresh_ebay_deliveries(request.app.state.db_pool, user.user_id, request.state.request_id)
     counts["checked"] += ebay["checked"]
@@ -600,6 +608,17 @@ async def run_delivery_refresh_loop(pool: Any, actor_user_id: str) -> None:
             raise
         except Exception as exc:  # noqa: BLE001 - background loop must keep running
             log.error("DELIVERY_REFRESH_FAILED type=%s", type(exc).__name__)
+        try:
+            # eBay's own shipping record marks a sold eBay card as posted (default OFF). Reads only.
+            from .ebay_posting_detect import detect_posted_from_ebay
+            found = await detect_posted_from_ebay(pool, UUID(str(actor_user_id)), f"ebay-posting-detect:{uuid4()}")
+            if found["posted"] or found["unavailable"]:
+                log.info("EBAY_POSTING_DETECTED waiting=%s posted=%s unavailable=%s",
+                         found["waiting"], found["posted"], found["unavailable"])
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - background loop must keep running
+            log.error("EBAY_POSTING_DETECT_FAILED type=%s", type(exc).__name__)
         try:
             from .order_labels import refresh_ebay_deliveries
             ebay = await refresh_ebay_deliveries(pool, UUID(str(actor_user_id)), f"ebay-delivery:{uuid4()}")
