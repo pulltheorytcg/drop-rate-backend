@@ -24,6 +24,7 @@ from .job_database import JobDatabase
 from .seller_channel_sync import router as seller_channel_sync_router
 from .seller_hub_launch import router as seller_hub_launch_router
 from .store_boost import router as store_boost_router
+from .ui_shop import router as ui_shop_router, enabled as ui_shop_enabled
 from .growth_report import router as growth_report_router
 from .store_own_stock import router as store_own_stock_router
 from .shopify_pool_prices import router as shopify_pool_prices_router
@@ -700,6 +701,7 @@ def create_app() -> FastAPI:
         return HTMLResponse(stamp_shell(
             (STATIC_DIR / "owner.html").read_text(encoding="utf-8"),
             enabled=getattr(settings, "ui_shell_enabled", False),
+            shop=ui_shop_enabled(),
             collect=getattr(settings, "ui_collect_enabled", False),
             sell=getattr(settings, "ui_sell_enabled", False)))
 
@@ -755,6 +757,7 @@ def create_app() -> FastAPI:
     app.include_router(router)
     app.include_router(seller_hub_launch_router)
     app.include_router(store_boost_router)
+    app.include_router(ui_shop_router)
     app.include_router(growth_report_router)
     app.include_router(store_own_stock_router)
     app.include_router(shopify_pool_prices_router)
