@@ -123,6 +123,27 @@ function fixture({shell=true,sell=true,loadShell=true,loadSell=true,drop=null}={
       [['To post','needs'],['Posted','done'],['On hold','needs'],['Drop Rate posts','plain'],['Sold on eBay','plain']]);
     f.close();checks++;
   }
+  { // Orders tidy: the stock code leaves the line a seller reads (kept as its tooltip); nothing else on the line changes.
+    const f=fixture();
+    const list=f.doc.getElementById('owner-dispatch-review')||f.doc.getElementById('owner-view-sales');
+    const card=(meta,posted)=>{const c=f.doc.createElement('article');c.className='owner-dispatch-item';
+      const m=f.doc.createElement('div');m.className='owner-dispatch-meta';m.textContent=meta;c.append(m);
+      if(posted!==undefined){const p=f.doc.createElement('p');p.className='owner-dispatch-posted';p.textContent=posted;c.append(p);}
+      list.append(c);return c;};
+    const a=card('INV-FFD574AADB5D477789D75C4A819E3E13 \u00b7 MEGA Dream ex \u00b7 \u00a347.67','Posted 19 Dec');
+    const b=card('151 \u00b7 \u00a36.92','Drop Rate posts this card for you.');
+    const c=card('INVENTORY set \u00b7 \u00a31.00');
+    await tick();
+    assert.equal(a.querySelector('.owner-dispatch-meta').textContent,'MEGA Dream ex \u00b7 \u00a347.67');
+    assert.equal(a.querySelector('.owner-dispatch-meta').title,'INV-FFD574AADB5D477789D75C4A819E3E13');
+    assert.equal(b.querySelector('.owner-dispatch-meta').textContent,'151 \u00b7 \u00a36.92');
+    assert.equal(c.querySelector('.owner-dispatch-meta').textContent,'INVENTORY set \u00b7 \u00a31.00');
+    assert.deepEqual([a,b,c].map(n=>n.dataset.druiSellCard),['posted','open','open']);
+    const css=read('drui-sell.css');
+    assert.match(css,/\.owner-dispatch-blockers\{display:none!important\}/);
+    assert.ok(!/\.owner-dispatch-(fulfill|mark-posted|remote-check)[^{]*\{[^}]*display:none/.test(css),'no action is hidden');
+    f.close();checks++;
+  }
   { // Profile: one Payouts row. Orders and Sale breakdowns are inside Selling; the rows stay in the page, hidden by the stylesheet.
     const f=fixture();
     const css=read('drui-sell.css');
