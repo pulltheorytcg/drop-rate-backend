@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Drop Rate style set</title>
+<link rel="stylesheet" href="/assets/dr-ui.css">
+</head>
+<body class="drui-page drui-ref-body">
+<main class="drui-ref">
+<div class="drui-ref-group">
+<h1 class="drui-title">One style set<span class="drui-title-dot">.</span></h1>
+<p class="drui-muted">Every button, tag and field in the app comes from this page. It shows no account data.</p>
+</div>
+
+<section class="drui-ref-group" aria-labelledby="ref-colours">
+<h2 class="drui-heading" id="ref-colours">Colours from the store</h2>
+<div class="drui-ref-swatches">
+<div><div class="drui-ref-swatch drui-ref-swatch--ink"></div><small>Ink</small></div>
+<div><div class="drui-ref-swatch drui-ref-swatch--action"></div><small>Action blue</small></div>
+<div><div class="drui-ref-swatch drui-ref-swatch--brand-blue"></div><small>Brand blue</small></div>
+<div><div class="drui-ref-swatch drui-ref-swatch--cyan"></div><small>Cyan accent</small></div>
+<div><div class="drui-ref-swatch drui-ref-swatch--muted"></div><small>Muted text</small></div>
+<div><div class="drui-ref-swatch drui-ref-swatch--line"></div><small>Line</small></div>
+<div><div class="drui-ref-swatch drui-ref-swatch--surface"></div><small>Surface</small></div>
+</div>
+</section>
+
+<section class="drui-ref-group" aria-labelledby="ref-buttons">
+<h2 class="drui-heading" id="ref-buttons">4 buttons</h2>
+<div class="drui-card drui-ref-line">
+<button type="button" class="drui-button drui-button--main">Add to collection</button>
+<button type="button" class="drui-button drui-button--second">Scan again</button>
+<button type="button" class="drui-button drui-button--quiet">View all</button>
+<button type="button" class="drui-button drui-button--danger">Remove</button>
+<button type="button" class="drui-button drui-button--main" disabled>Not available</button>
+</div>
+<p class="drui-muted">Main: one per screen. Second: other choices. Quiet: links and minor actions. Danger: deleting only.</p>
+</section>
+
+<section class="drui-ref-group" aria-labelledby="ref-tags">
+<h2 class="drui-heading" id="ref-tags">5 tags</h2>
+<div class="drui-card">
+<div class="drui-row"><span class="drui-tag drui-tag--detail">Near Mint</span><span class="drui-muted">Detail: language, condition, grade</span></div>
+<div class="drui-row"><span class="drui-tag drui-tag--info">For sale</span><span class="drui-muted">Info: a state, nothing to do</span></div>
+<div class="drui-row"><span class="drui-tag drui-tag--done">Posted</span><span class="drui-muted">Done: finished or confirmed</span></div>
+<div class="drui-row"><span class="drui-tag drui-tag--needs">To post</span><span class="drui-muted">Needs you: an action is waiting</span></div>
+<div class="drui-row"><span class="drui-tag drui-tag--problem">Problem</span><span class="drui-muted">Problem: something failed</span></div>
+</div>
+</section>
+
+<section class="drui-ref-group" aria-labelledby="ref-fields">
+<h2 class="drui-heading" id="ref-fields">Fields, filters and values</h2>
+<div class="drui-card drui-ref-group">
+<label class="drui-label">Selling price<input class="drui-field" value="£825.00" inputmode="decimal"></label>
+<div class="drui-ref-line">
+<button type="button" class="drui-filter" aria-pressed="true">All</button>
+<button type="button" class="drui-filter" aria-pressed="false">Pokémon</button>
+<button type="button" class="drui-filter" aria-pressed="false">Graded</button>
+</div>
+<div class="drui-ref-line">
+<div><div class="drui-value">£825.00</div><div class="drui-value-note">Cardmarket guide · updated 21 Dec</div></div>
+<div><div class="drui-value drui-value--missing">No price yet</div><div class="drui-value-note">Missing is never shown as £0</div></div>
+</div>
+</div>
+</section>
+
+<section class="drui-ref-group" aria-labelledby="ref-table">
+<h2 class="drui-heading" id="ref-table">Table</h2>
+<div class="drui-card drui-scroll-x">
+<table class="drui-table">
+<thead><tr><th scope="col">Status</th><th scope="col">What</th><th scope="col">Count</th></tr></thead>
+<tbody>
+<tr><td><span class="drui-tag drui-tag--needs">Needs you</span></td><th scope="row">Sample row</th><td>3</td></tr>
+<tr><td><span class="drui-tag drui-tag--problem">Problem</span></td><th scope="row">Sample row</th><td>1</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+</main>
+</body>
+</html>
