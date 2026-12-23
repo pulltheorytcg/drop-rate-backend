@@ -8,7 +8,7 @@ dr-ui.css is merged, and attach the pictures to the pull request:
 Part A is the seller page with synthetic data (the fixture in premium-hub-browser.py; no sign-in, no
 network, writes refused), at 390 px and 1440 px, every view and four dialogs. With the shell on it fails on:
 text below WCAG AA against the background behind it (each gradient stop counted), sideways scrolling,
-the old navigation still showing, a bar that is not Collection / Scan / Sell / Profile with one item
+the old navigation still showing, a bar that is not Collection / Search / Scan / Sell / Profile with one item
 marked current, a bar item under 44 px or off the screen, or page content the bar would cover.
 It also fails if a stamped page whose script has not run looks any different from the switch being off.
 
@@ -33,7 +33,7 @@ REPO = Path(__file__).resolve().parents[2]
 OUT = Path(os.environ.get("DRUI_SHELL_OUT", "/tmp/drui-shell"))
 VIEWS = ("overview", "inventory", "search", "scan", "selling", "sales", "balance", "channels",
          "settlements", "more", "profile", "settings")
-BAR = ["Collection", "Scan", "Sell", "Profile"]
+BAR = ["Collection", "Search", "Scan", "Sell", "Profile"]
 CURRENT = {"overview": "Collection", "inventory": "Collection", "search": "Collection", "scan": "Scan",
            "selling": "Sell", "sales": "Sell", "balance": "Sell", "channels": "Sell", "settlements": "Sell",
            "more": "Profile", "profile": "Profile", "settings": "Profile"}

@@ -42,7 +42,7 @@ function fixture({shell=true,shop=false,start=null,drop=null,loadShell=true}={})
   { // The bar: four items, in the brief's order, each opening an existing view.
     const f=fixture();
     assert.equal(f.doc.body.dataset.druiShellReady,'on');
-    assert.deepEqual(f.bar().map(n=>n.textContent.trim()),['Collection','Scan','Sell','Profile']);
+    assert.deepEqual(f.bar().map(n=>n.textContent.trim()),['Collection','Search','Scan','Sell','Profile']);
     assert.equal(f.doc.getElementById('drui-bar').getAttribute('aria-label'),'Main');
     assert.equal(f.doc.getElementById('drui-bar').parentElement.id,'owner-portal-view','the bar is inside the signed-in view');
     assert.deepEqual(f.current(),['Collection']);
@@ -57,14 +57,14 @@ function fixture({shell=true,shop=false,start=null,drop=null,loadShell=true}={})
   }
   { // Shop is drawn second only when the page carries UI-9's marker, and opens nothing of this task's.
     const f=fixture({shop:true});
-    assert.deepEqual(f.bar().map(n=>n.textContent.trim()),['Collection','Shop','Scan','Sell','Profile']);
+    assert.deepEqual(f.bar().map(n=>n.textContent.trim()),['Collection','Shop','Search','Scan','Sell','Profile']);
     let asked=0;f.doc.addEventListener('drui-shop-requested',()=>asked++);
     f.press('Shop');assert.equal(asked,1);assert.equal(f.open(),'overview');assert.deepEqual(f.current(),['Collection']);
     f.close();checks++;
   }
   { // Every existing view marks the right bar item, however it was opened.
     const f=fixture();
-    const home={overview:'Collection',inventory:'Collection',search:'Collection',scan:'Scan',selling:'Sell',sales:'Sell',
+    const home={overview:'Collection',inventory:'Collection',search:'Search',scan:'Scan',selling:'Sell',sales:'Sell',
       balance:'Sell',channels:'Sell',settlements:'Sell',more:'Profile',profile:'Profile',settings:'Profile'};
     for(const [view,label] of Object.entries(home)){
       f.run(`activateOwnerView(${JSON.stringify(view)},false)`);
