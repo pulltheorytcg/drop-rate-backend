@@ -24,3 +24,25 @@ No existing screen uses the new classes yet, so nothing looks different in the a
 
 ## Relation to Plan 32
 Plan 32 (`plans/32-separate-admin-from-seller.md`, PR #1669) separates the internal admin area from the seller app. This style set is the look both use. It does not change who can see what.
+
+## App bar (UI-3, 23 Dec 2026)
+
+`drui-bar` is the app's one navigation: a bottom bar on a phone, a side column with the logo from 1,001 px.
+Items are `drui-bar-item`; the current one carries `aria-current="page"`. It is drawn by `drui-shell.js`
+only when `TCG_UI_SHELL_ENABLED` is on. `drui-shell.css` is not part of the style set: it is a temporary
+sheet that gives the older stylesheets light colours until each screen is moved (UI-4 to UI-8), and it is
+deleted with them. New buttons and tags still belong here, in `dr-ui.css`.
+
+## Collect screens (UI-4, 23 Dec 2026)
+
+`drui-collect.css` and `drui-collect.js` lay the summary, Collection, Item and Search screens out to the
+approved design when `TCG_UI_COLLECT_ENABLED` is on (with the shell). Like `drui-shell.css` the stylesheet
+is temporary and defines no button or tag: the screens use `drui-button--main`, `drui-button--second`,
+`drui-filter`, `drui-tag--needs` and `drui-value` from `dr-ui.css`.
+
+## Tabs (UI-6, 23 Dec 2026)
+
+`drui-tabs` holds two to four `drui-tab` buttons for views of one area; the open one carries
+`aria-selected="true"`. Each tab is at least 44 px tall. Selling uses it for Orders, For sale and Payouts
+(`drui-sell.js`, behind `TCG_UI_SELL_ENABLED`). Do not use tabs for filters: those are `drui-filter`.
+`drui-sell.css`, like `drui-shell.css` and `drui-collect.css`, is temporary and defines no button or tag.

@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from .api import router
 from .asset_versions import VersionedHTMLResponse as HTMLResponse  # /assets links get content fingerprints
+from .ui_shell import stamp_shell
 from .asset_versions import VersionedStaticFiles, asset_cache_control
 from .http_compression import CompressTextMiddleware
 from .static_types import register_static_types
@@ -696,7 +697,11 @@ def create_app() -> FastAPI:
 
     @app.get("/owner", include_in_schema=False)
     async def owner_portal() -> HTMLResponse:
-        return HTMLResponse((STATIC_DIR / "owner.html").read_text(encoding="utf-8"))
+        return HTMLResponse(stamp_shell(
+            (STATIC_DIR / "owner.html").read_text(encoding="utf-8"),
+            enabled=getattr(settings, "ui_shell_enabled", False),
+            collect=getattr(settings, "ui_collect_enabled", False),
+            sell=getattr(settings, "ui_sell_enabled", False)))
 
     @app.get("/owner/join", include_in_schema=False)
     async def owner_join() -> HTMLResponse:

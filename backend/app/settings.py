@@ -475,6 +475,14 @@ class Settings:
     # Plan 27 (11 Dec 2026, scan_sell.py): "Sell for £X" on the phone scanner's result tile. Off by default;
     # when on, founders and the owners listed in TCG_SCAN_SELL_OWNER_IDS get it.
     scan_sell_enabled: bool = False
+    # UI-3 (23 Dec 2026): the light app shell on the seller page (ui_shell.py). Look and navigation only.
+    ui_shell_enabled: bool = False
+    # UI-4 (23 Dec 2026): the collect screens (summary, collection, item, search) in the approved layout.
+    # Look and navigation only. Has no effect unless the shell above is also on.
+    ui_collect_enabled: bool = False
+    # UI-6 (23 Dec 2026): Orders, For sale and Payouts as three tabs of one Selling area. Look and
+    # navigation only. Has no effect unless the shell above is also on.
+    ui_sell_enabled: bool = False
     # 11 Dec 2026 (slab_cert_verify.py, owner's option A): a PSA/ACE record agreeing on certificate, card and grade
     # verifies a seller's slab without a founder. Off by default.
     slab_cert_verifies_enabled: bool = False
@@ -913,6 +921,9 @@ class Settings:
             live_pre_read_enabled=_failsafe_boolean("TCG_LIVE_PRE_READ_ENABLED", False),
             live_pre_read_owner_ids=_lenient_uuid_list("TCG_LIVE_PRE_READ_OWNER_IDS"),
             scan_sell_enabled=_failsafe_boolean("TCG_SCAN_SELL_ENABLED", False),
+            ui_shell_enabled=_failsafe_boolean("TCG_UI_SHELL_ENABLED", False),
+            ui_collect_enabled=_failsafe_boolean("TCG_UI_COLLECT_ENABLED", False),
+            ui_sell_enabled=_failsafe_boolean("TCG_UI_SELL_ENABLED", False),
             slab_cert_verifies_enabled=_failsafe_boolean("TCG_SLAB_CERT_VERIFIES_ENABLED", False),
             scan_sell_owner_ids=_lenient_uuid_list("TCG_SCAN_SELL_OWNER_IDS"),
             scan_sell_all_sellers=_failsafe_boolean("TCG_SCAN_SELL_ALL_SELLERS", False),
