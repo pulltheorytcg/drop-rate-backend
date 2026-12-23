@@ -14,6 +14,7 @@ from uuid import UUID
 
 from .inventory_reference_values import GUIDE, MAX_AGE, SOLD, _condition, _text, _time
 from .language import clean_language
+from .settings import _failsafe_boolean
 
 
 ACTIVE_STATUSES = {"DRAFT", "INSPECTION", "APPROVED", "RESERVED"}
@@ -110,15 +111,16 @@ def weekly_change_pct(current_minor: int | None, prior_minor: int | None) -> flo
     return float(value)
 
 
-def _eligible(item: dict, now: datetime) -> bool:
+def _eligible(item: dict, now: datetime, include_guides: bool = False) -> bool:
     reference = item.get("reference_value") or {}
     checked = _time(reference.get("checked_at"))
     value = reference.get("market_value_minor")
-    # Weekly movers stay UK-sold only. Cardmarket guide estimates may fill
-    # Market Value (pricing rule 1) but their week-on-week drift is not shown
-    # as a market movement.
-    return (reference.get("status") == "AVAILABLE"
-            and reference.get("method") == SOLD
+    # UK-sold values always count. Owner decision 23 Dec 2026: a Cardmarket guide estimate that is the
+    # item's Market Value (pricing rule 1) may count too, when the caller's switch is on. A guide is only
+    # ever compared with an earlier guide for the same reference and quote (HISTORY_SQL), and the row is
+    # marked GUIDE_ESTIMATE, never as a sold-price movement.
+    kind = (reference.get("status"), reference.get("method"))
+    return ((kind == ("AVAILABLE", SOLD) or (include_guides and kind == ("REFERENCE_ESTIMATE", GUIDE)))
             and type(value) is int and 0 < value <= 2**63-1
             and item.get("market_value_minor") == value
             and checked is not None and now-MAX_AGE <= checked <= now
@@ -134,13 +136,18 @@ def _key(item: dict) -> str:
 
 
 async def shared_weekly_movers(connection, items: list[dict], *, window_days: int = 7,
-                              now: datetime | None = None) -> dict:
-    """Compare only the caller's authorized, currently valued physical profiles."""
+                              now: datetime | None = None, include_guides: bool | None = None) -> dict:
+    """Compare only the caller's authorized, currently valued physical profiles.
+
+    ``include_guides`` left unset follows ``TCG_WEEKLY_MOVERS_GUIDES_ENABLED`` (default off).
+    """
+    if include_guides is None:
+        include_guides = _failsafe_boolean("TCG_WEEKLY_MOVERS_GUIDES_ENABLED", False)
     if type(window_days) is not int or not 1 <= window_days <= 90:
         raise ValueError("window_days must be between 1 and 90")
     now = now or datetime.now(timezone.utc)
     active = {str(item["id"]): item for item in items if item.get("status") in ACTIVE_STATUSES}
-    current = [item for item in active.values() if _eligible(item, now)]
+    current = [item for item in active.values() if _eligible(item, now, include_guides)]
     groups = {}
     for item in sorted(current, key=lambda row: str(row["id"])):
         key = _key(item)

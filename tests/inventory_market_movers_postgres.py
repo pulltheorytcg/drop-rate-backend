@@ -80,6 +80,18 @@ async def main():
         assert actual['movers'] == [], 'Cardmarket guides are not sold-price market movements'
         assert (await result(actor_b, owner_b))['summary']['status'] == 'NO_CURRENT_VALUES'
         assert (await result(actor_a, owner_b))['summary']['status'] == 'EMPTY_COLLECTION'
+        # Owner decision 23 Dec 2026: with the switch on, the same two rows are a guide-estimate change
+        # (never a sold-price movement), for the owner's own stock only, and nothing is written.
+        async def guided(actor=actor_a, owner=owner_a):
+            async with authorized(db, actor):
+                items = await reference_portfolio(db, [owner])
+                return await shared_weekly_movers(db, items, now=now, include_guides=True)
+        with_guides = await guided()
+        assert with_guides['summary']['status'] == 'READY', with_guides['summary']
+        assert [(m['comparison_kind'], m['prior_market_value_minor'], m['current_market_value_minor'])
+                for m in with_guides['movers']] == [('GUIDE_ESTIMATE', 1000, 1200)]
+        assert (await guided(actor_a, owner_b))['summary']['status'] == 'EMPTY_COLLECTION'
+        assert before == await db.fetchval("select jsonb_agg(to_jsonb(s) order by id) from tcg.catalogue_market_snapshots s")
         assert (await result(None, owner_a))['summary']['status'] == 'EMPTY_COLLECTION'
         assert before == await db.fetchval("select jsonb_agg(to_jsonb(s) order by id) from tcg.catalogue_market_snapshots s")
         assert not await db.fetchval('select tcg.cardmarket_reference_current($1::jsonb)', baseline['evidence']), 'Fixture must exercise older quote absent from the current cache'
