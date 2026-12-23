@@ -50,6 +50,9 @@ function fixture({shell=true,collect=true,loadShell=true,loadCollect=true,drop=n
     assert.deepEqual(actions.map(n=>n.textContent),['Scan an item','Search and add']);
     assert.deepEqual(actions.map(n=>n.className),['drui-button drui-button--main','drui-button drui-button--second']);
     assert.equal(f.doc.querySelectorAll('#owner-view-overview .drui-button--main').length,1,'one main button on the screen');
+    // No "Welcome back, <name>" line on the first screen (owner, 23 Dec); the name stays on Profile.
+    assert.match(read('drui-collect.css'),/#owner-view-overview \.collector-greeting\{display:none!important\}/);
+    assert.ok(f.doc.querySelector('.drui-profile-who'),'the account name is still on Profile');
     actions[0].click();assert.equal(f.open(),'scan');assert.equal(f.cameras.length,1,'Scan an item opens the camera, as the Scan tab does');
     f.run("activateOwnerView('overview',false)");actions[1].click();assert.equal(f.open(),'search');
     f.close();checks++;

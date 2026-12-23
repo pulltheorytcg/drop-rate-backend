@@ -114,7 +114,7 @@ def fixture_part(browser, failures: list[str]) -> None:
                     failures.append(f"{where}: an old back-to-Selling button is still shown")
                 if view != "settlements" and state["title"] != "Selling":
                     failures.append(f"{where}: title reads {state['title']!r}")
-                want = ["£13.92", "Fees not settled yet"]
+                want = ["£13.92", "Fees not settled yet"]  # the two fixture sales: settled, and no fee recorded
                 if view == "sales" and (state["receive"][0] != want or state["receive"][1] not in ([], want)):
                     failures.append(f"{where}: what-you-receive reads {state['receive']}")
             if sell:

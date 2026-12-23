@@ -1,3 +1,13 @@
+## 23 December 2026 — Owner's phone check: greeting line removed, Search on the bar (branch `claude/admiring-cannon-4so2nn`; not merged, not deployed)
+
+- **Owner (23 Dec, on his phone, test account):** "There's a message at the top that says 'Welcome back, drop rate dash test account'. I think we can remove that." and "the search ... it's not on the bar anymore. I think it should still be on the bar."
+- **Greeting:** with `TCG_UI_COLLECT_ENABLED` on, the line above "Your collection." is hidden (`drui-collect.css`, one rule). The account name is still on Profile.
+- **Bar:** with `TCG_UI_SHELL_ENABLED` on, the bar is Collection / Search / Scan / Sell / Profile (`drui-shell.js`). Search opens the page's own search screen and is marked while it is open. This changes the approved bar, at the owner's request. "Search and add" on the first screen stays.
+- **Sold cards (owner's screenshots, founder account):** every sold card read "Fees not settled yet". Production records (read-only, 23 Dec): the four eBay sales have their eBay fee recorded; only their postage cost is not. UI-6's rule had treated "fees and postage both recorded" as one test. Now: with the fee recorded the amount shows and the status reads "Postage cost not recorded yet"; "Fees not settled yet" is kept for a sale with no fee recorded (Shopify #1006 today). `owner-portal.js`, behind the sell mark; uses the server's own `fees_reconciled`.
+- **Shop on the bar:** asked for in the same check. Not added: Shop is UI-9, which is not built, and a bar item needs somewhere to go. Waiting on the owner's choice.
+- **Tests:** `tests/ui/drui-shell.cjs` (bar order with and without Shop; Search marked on the search screen), `tests/ui/drui-collect.cjs` (greeting rule; name on Profile), `tests/test_ui_shell.py`. `drui-collect-browser.py` fixture part: 0 failures after the greeting change.
+- **Not verified:** a real iPhone. Both switches are on in production, so these show as soon as this is merged and deployed.
+
 ## 23 December 2026 — Selling screens simplified on top of UI-6 (branch `claude/app-rework-simplify`; behind `TCG_UI_SELL_ENABLED`, default off)
 
 - **Owner (23 Dec, morning):** the Claude Code session's screens did not read as the approved design; finish it. Reviewed PRs #1690, #1691 and #1692: the shell and collect screens match the design; the selling screens had the right tabs but kept the old interiors (small capital labels, lines repeating the heading, grids of boxes showing a dash, the proceeds figures twice).
