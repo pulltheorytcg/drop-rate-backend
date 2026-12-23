@@ -8,6 +8,8 @@ const tick=()=>new Promise(resolve=>setTimeout(resolve,30));
 const SALES=[
   // Fees and postage recorded: what you receive is final.
   {name:'Swinub',card_number:'106/100',order_number:'1005',source:'EBAY',sold_at:'2026-12-08T10:00:00Z',net_sale_minor:1654,commission_minor:165,platform_fee_minor:97,owner_proceeds_minor:1392,fees_reconciled:true,financials_complete:true},
+  // eBay fee recorded, postage cost not yet (the owner's real case, 23 Dec): the amount shows, with a note.
+  {name:'Roronoa Zoro',card_number:'OP15-113',order_number:'01-15602-40449',source:'EBAY',sold_at:'2026-12-18T10:00:00Z',net_sale_minor:397,commission_minor:0,platform_fee_minor:104,owner_proceeds_minor:293,fees_reconciled:true,shipping_cost_reconciled:false,financials_complete:false},
   // Not recorded yet: the amount is not shown as what you receive.
   {name:'Mega Charizard X ex',card_number:'223/193',order_number:'1006',source:'SHOPIFY',sold_at:'2026-12-22T10:00:00Z',net_sale_minor:4767,commission_minor:477,owner_proceeds_minor:4290,fees_reconciled:false,financials_complete:false},
 ];
@@ -91,18 +93,20 @@ function fixture({shell=true,sell=true,loadShell=true,loadSell=true,drop=null}={
     const f=fixture();
     f.run(`renderSales(${JSON.stringify(SALES)})`);
     const rows=[...f.doc.querySelectorAll('#owner-sales-body tr')];
-    assert.equal(rows[0].children[6].textContent,'£13.92');
-    assert.equal(rows[1].children[6].textContent,'Fees not settled yet');
-    assert.ok(!/£42\.90/.test(rows[1].textContent),'the unsettled figure is not shown as what you receive');
-    assert.equal(rows[1].children[3].textContent,'£47.67','the sale price itself still shows');
-    assert.equal(rows[1].children[7].textContent,'Reconciling');
+    assert.equal(rows[0].children[6].textContent,'£13.92');assert.equal(rows[0].children[7].textContent,'Complete');
+    assert.equal(rows[1].children[6].textContent,'£2.93','fee recorded: the amount shows');
+    assert.equal(rows[1].children[7].textContent,'Postage cost not recorded yet');
+    assert.equal(rows[2].children[6].textContent,'Fees not settled yet');
+    assert.ok(!/£42\.90/.test(rows[2].textContent),'with no fee recorded the figure is not shown as what you receive');
+    assert.equal(rows[2].children[3].textContent,'£47.67','the sale price itself still shows');
+    assert.equal(rows[2].children[7].textContent,'Reconciling');
     f.close();
     // Switch off, or switch on but this script not run: the rows are exactly as before.
     for(const options of [{sell:false},{loadSell:false}]){
       const off=fixture(options);
       off.run(`renderSales(${JSON.stringify(SALES)})`);
       const plain=[...off.doc.querySelectorAll('#owner-sales-body tr')];
-      assert.equal(plain[1].children[6].textContent,'£42.90',JSON.stringify(options));
+      assert.equal(plain[2].children[6].textContent,'£42.90',JSON.stringify(options));assert.equal(plain[1].children[7].textContent,'Reconciling');
       assert.ok(!/Fees not settled yet/.test(off.doc.getElementById('owner-sales-body').textContent));
       off.close();
     }
