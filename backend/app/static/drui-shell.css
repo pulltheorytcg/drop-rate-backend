@@ -1,0 +1,169 @@
+/* The light app shell (UI-3, 23 Dec 2026). Linked only when TCG_UI_SHELL_ENABLED is on
+   (backend/app/ui_shell.py), after every other stylesheet, so a page without the marker
+   never reads it. Every rule starts from body[data-drui-shell-ready="on"], the mark
+   drui-shell.js sets once it has drawn the bar: if that script does not run, nothing here
+   applies and the page keeps its old look and its old navigation, whole.
+
+   Part 1 gives the older stylesheets' colour names the store's light values (dr-ui.css).
+   Part 2 swaps the old top bar and navigation for the drui-bar.
+   Part 3 corrects places the older sheets coloured by hand rather than by name.
+
+   The older sheets set layout with !important, so the layout rules here must too. This
+   file goes when those sheets do (UI-8). New buttons and tags belong in dr-ui.css. */
+
+/* 1. Colours. */
+body.premium-hub[data-drui-shell-ready="on"]{
+  --hub-bg:var(--drui-bg);
+  --hub-panel:var(--drui-surface);
+  --hub-panel-2:var(--drui-tag-detail-bg);
+  --hub-input:var(--drui-surface);
+  --hub-line:var(--drui-line);
+  --hub-control-line:var(--drui-field-line);
+  --hub-text:var(--drui-ink);
+  --hub-muted:var(--drui-muted);
+  --hub-action:var(--drui-action);
+  --hub-action-hover:var(--drui-action-hover);
+  --hub-action-ink:#ffffff;
+  --hub-link:var(--drui-action);
+  --hub-selected:var(--drui-tag-info-bg);
+  --hub-selected-line:var(--drui-action);
+  --hub-art:var(--drui-tag-detail-bg);
+  --hub-art-ink:var(--drui-tag-detail-ink);
+  --hub-positive:var(--drui-tag-done-ink);
+  --hub-negative:var(--drui-danger);
+  --hub-warning:var(--drui-tag-needs-ink);
+  --hub-accent:var(--drui-action);
+  --hub-brand-accent:var(--drui-action);
+  --shadow:0 8px 24px #071b3f14;
+  --shadow-soft:0 2px 8px #071b3f0f;
+  background:var(--drui-bg);
+  color:var(--drui-ink);
+  font-family:var(--drui-font);
+  color-scheme:light;
+}
+
+/* 2. The shell. */
+body[data-drui-shell-ready="on"] .owner-topbar,
+body[data-drui-shell-ready="on"] .owner-sidebar{display:none!important}
+body[data-drui-shell-ready="on"] .workspace-tool-grid [data-owner-jump="selling"]{display:none!important}
+body[data-drui-shell-ready="on"] .owner-dashboard-content{padding-top:36px!important}
+@media (min-width:1001px){
+  body[data-drui-shell-ready="on"] .owner-dashboard-content{margin:0 0 0 224px!important;width:calc(100% - 224px)!important}
+}
+
+/* The bar's own sizes, against the older sheets' general button rules. */
+body[data-drui-shell-ready="on"] .drui-bar .drui-bar-item{font-size:11px;min-height:52px;box-shadow:none}
+@media (min-width:1001px){
+  body[data-drui-shell-ready="on"] .drui-bar .drui-bar-item{font-size:15px;min-height:48px}
+  body[data-drui-shell-ready="on"] .drui-bar .drui-bar-brand{width:104px}
+}
+
+/* 3. Colours the older sheets wrote by hand for a dark page. */
+body.collector-workspace[data-drui-shell-ready="on"] .collector-hero .collector-hello,
+body[data-drui-shell-ready="on"] .owner-inventory-total,
+body[data-drui-shell-ready="on"] .owner-pagination span,
+body[data-drui-shell-ready="on"] .owner-field-help,
+body.premium-hub[data-drui-shell-ready="on"] .owner-card-identity span:first-child{color:var(--drui-muted)}
+
+/* 4. The scanner is not part of this task (UI-5). Inside its dialog every colour name keeps
+   the value premium-hub.css gives it, so the camera view and result sheet look as they do today.
+   This list is a copy of that sheet's body.premium-hub block; tests/test_ui_shell.py keeps the two the same. */
+body.premium-hub[data-drui-shell-ready="on"] .dr-scanner{
+  --hub-bg:#071b3f;
+  --hub-panel:#10264a;
+  --hub-panel-2:#19365b;
+  --hub-input:#091e40;
+  --hub-line:#2b4567;
+  --hub-control-line:#607e9e;
+  --hub-text:#f7f9fc;
+  --hub-muted:#b4c4d9;
+  --hub-blue:var(--hub-action);
+  --hub-action:#1768d4;
+  --hub-action-hover:#1a70e0;
+  --hub-action-ink:#ffffff;
+  --hub-link:#9bc6ff;
+  --hub-selected:#193b66;
+  --hub-selected-line:#5e89bc;
+  --hub-art:#f4f7fb;
+  --hub-art-ink:#40516a;
+  --hub-paper:#ffffff;
+  --hub-paper-ink:#071b3f;
+  --hub-paper-muted:#52637c;
+  --hub-positive:#8be0b8;
+  --hub-negative:#ffaaa5;
+  --hub-warning:#f4cc8a;
+  --hub-accent:#9bc6ff;
+  --hub-brand-accent:#ff9a52;
+  --hub-radius:12px;
+  --hub-sidebar:224px;
+  --hub-topbar:76px;
+  --bg:var(--hub-bg);
+  --panel:var(--hub-panel);
+  --panel-2:var(--hub-panel-2);
+  --panel-3:var(--hub-input);
+  --text:var(--hub-text);
+  --muted:var(--hub-muted);
+  --line:var(--hub-line);
+  --line-soft:var(--hub-line);
+  --accent:var(--hub-link);
+  --accent-dark:var(--hub-action);
+  --danger:var(--hub-negative);
+  --success:var(--hub-positive);
+  --shadow:0 16px 48px #0003;
+  --shadow-soft:0 4px 16px #0002;
+  --dr-ink:var(--hub-text);
+  --dr-navy:var(--hub-bg);
+  --dr-navy-2:var(--hub-panel);
+  --dr-cream:var(--hub-bg);
+  --dr-paper:var(--hub-panel);
+  --dr-panel:var(--hub-panel);
+  --dr-line:var(--hub-line);
+  --dr-muted:var(--hub-muted);
+  --dr-blue:var(--hub-action);
+  --dr-cyan:var(--hub-link);
+  --dr-gold:var(--hub-warning);
+  --dr-success:var(--hub-positive);
+  --dr-danger:var(--hub-negative);
+  --op-navy:var(--hub-bg);
+  --op-navy-2:var(--hub-panel);
+  --op-blue:var(--hub-link);
+  --op-cyan:var(--hub-link);
+  --op-ink:var(--hub-text);
+  --op-muted:var(--hub-muted);
+  --op-bg:var(--hub-bg);
+  --op-card:var(--hub-panel);
+  --op-line:var(--hub-line);
+  --op-soft:var(--hub-panel-2);
+  --op-success:var(--hub-positive);
+  --collector-ink:var(--hub-text);
+  --collector-paper:var(--hub-bg);
+  --collector-gold:var(--hub-link);
+  --world-tint:var(--hub-bg);
+  --world-accent:var(--hub-link);
+  --world-deep:var(--hub-panel);
+  color:var(--hub-text);
+  color-scheme:dark;
+}
+
+/* The device-storage question drew its outline in white for a dark page. */
+body[data-drui-shell-ready="on"] .device-storage-prompt{border-color:var(--drui-line);background:var(--drui-surface)}
+body[data-drui-shell-ready="on"] .device-storage-prompt a{color:var(--drui-action)}
+
+/* Table rows: the oldest sheet gives a phone's rows, and every hovered row, a near-black fill. */
+body[data-drui-shell-ready="on"] tr,
+body[data-drui-shell-ready="on"] tbody tr:hover{background:var(--drui-surface)}
+
+/* The catalogue's pressed filter is white text on its "navy", which the dark theme had pointed at the page colour. */
+body.premium-hub[data-drui-shell-ready="on"] .dr-browser{--browse-navy:var(--drui-ink)}
+
+/* Native parts of controls (drop-down lists, date pickers, scroll bars) follow the light page, except in the scanner. */
+html:has(> body[data-drui-shell-ready="on"]){color-scheme:light;background:var(--drui-bg)}
+body.premium-hub[data-drui-shell-ready="on"] :is(input:not([type="checkbox"]):not([type="radio"]),select,textarea):not(.dr-scanner *),
+body.premium-hub[data-drui-shell-ready="on"] :is(.dr-browser,.owner-item-dialog,.owner-import-dialog,.owner-fulfill-dialog,.modal,.modal-card,.utility-drawer,.owner-book-scanner,.owner-book-market,.owner-collection-filter-dialog,#owner-view-founders){color-scheme:light}
+
+/* Game logos are drawn for a navy tile (several are white). A tile that shows a logo keeps one. */
+body.premium-hub[data-drui-shell-ready="on"] .dr-browser .dr-browse-game.has-title-art{
+  --hub-panel-2:var(--drui-ink);--hub-line:var(--drui-ink);--hub-text:#ffffff;--hub-muted:var(--drui-line)}
+
+/* The accent chooser picked a tint for the dark workspace. The light shell has one action colour (the store's). */
+body[data-drui-shell-ready="on"] .collector-appearance > :is(.collector-vibes,p){display:none!important}

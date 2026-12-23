@@ -97,6 +97,34 @@
 
 .drui-scroll-x{overflow-x:auto}
 
+/* The app bar (UI-3): along the bottom on a phone, down the side on a desktop.
+   One drui-bar-item carries aria-current="page". */
+.drui-bar{position:fixed;left:0;right:0;bottom:0;z-index:40;background:var(--drui-surface);border-top:1px solid var(--drui-line);
+  padding:6px 6px calc(6px + env(safe-area-inset-bottom,0px));font-family:var(--drui-font)}
+.drui-bar-brand{display:none}
+.drui-bar-items{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}
+.drui-bar-item{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-height:52px;margin:0;padding:0;
+  border:0;border-radius:var(--drui-radius-control);background:transparent;color:var(--drui-muted);font:inherit;font-size:11px;
+  font-weight:600;line-height:1.2;cursor:pointer}
+.drui-bar-item:hover{color:var(--drui-ink)}
+.drui-bar-item[aria-current="page"]{color:var(--drui-action);font-weight:700}
+.drui-bar-item:focus-visible{outline:3px solid var(--drui-brand-blue);outline-offset:-3px}
+.drui-bar--sample{position:static}
+@media (min-width:1001px){
+  .drui-bar{top:0;right:auto;width:224px;display:flex;flex-direction:column;gap:28px;padding:28px 14px;border-top:0;
+    border-right:1px solid var(--drui-line)}
+  .drui-bar-brand{display:block;width:132px;height:auto;margin:0 12px}
+  .drui-bar-items{grid-auto-flow:row;grid-auto-columns:auto;gap:4px}
+  .drui-bar-item{flex-direction:row;justify-content:flex-start;gap:12px;min-height:48px;padding:0 12px;font-size:15px}
+  .drui-bar-item[aria-current="page"]{background:var(--drui-tag-info-bg);color:var(--drui-tag-info-ink)}
+  .drui-bar--sample{width:auto;border-right:0}
+}
+
+/* The Profile screen's own two parts: who is signed in, and Sign out. */
+.drui-profile-who{display:flex;flex-direction:column;gap:4px;margin-bottom:16px}
+.drui-profile-store{display:flex;align-items:center;min-height:var(--drui-tap);margin-top:24px}
+.drui-profile-signout{margin-top:12px}
+
 /* The reference page only (dr-ui-reference.html). Pages may not carry inline styles (style-src 'self'). */
 .drui-ref-body{margin:0}
 .drui-ref{max-width:960px;margin:0 auto;padding:32px 16px 64px;display:flex;flex-direction:column;gap:28px}
