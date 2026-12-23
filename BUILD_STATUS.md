@@ -1,3 +1,10 @@
+## 23 December 2026 — App rework: approved design and build tasks filed (docs only; branch `claude/app-rework-brief`)
+
+- **Owner (23 Dec):** approved the app redesign and asked for the screens to be built in Claude Code sessions.
+- **Added:** `docs/ui/app-redesign-20261223/`: the approved screens (pictures and artboard sources), the owner's decisions, and tasks UI-3 to UI-9 with scope, acceptance and what is protected. Docs only; no app file changes.
+- **Live since this morning:** PR #1688 (iPhone home-screen icon) and PR #1687 (shared style set), deployment `a6e30ae7` SUCCESS at 01:27 UTC; `/health/ready` answered ready; `/assets/dr-ui-reference.html` renders styled and `/assets/brand-assets/apple-touch-icon.png` serves the logo. This supersedes "not deployed" in the two entries below. The icon is not yet checked on the owner's iPhone (the shortcut must be removed and added again).
+- **Not done:** no screen is restyled yet.
+
 ## 23 December 2026 — Shared style set for the app: one file for buttons, tags and fields (branch `claude/dr-ui-foundation`; no migration, no switch, no screen changed)
 
 - **Owner (23 Dec):** rework the app's look to match the Shopify store; a lot of buttons, signs and tags look bad and out of place. Design approved the same day: https://claude.ai/artifact/2iTay43c6a2YWYRBqUVWfv

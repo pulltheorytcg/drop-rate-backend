@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Selling and orders</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
+<style>
+body{margin:0;font-family:Inter,system-ui,sans-serif;color:#071b3f}
+a{color:#1565d8;text-decoration:none}a:hover{color:#0d4fb0}
+button,input{font-family:inherit}button{cursor:pointer}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; background: #f4f7fb; display: flex; flex-direction: column; overflow: hidden">
+<main style="flex: 1; overflow: hidden; padding: 36px 16px 0; display: flex; flex-direction: column; gap: 14px">
+<h1 style="margin: 0; font-size: 30px; line-height: 1.05; font-weight: 800; letter-spacing: -0.04em">Selling<span style="color: #1f7bf2">.</span></h1>
+<div role="tablist" style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); background: #e6ebf2; border-radius: 10px; padding: 4px">
+<button role="tab" aria-selected="true" style="height: 44px; border-radius: 8px; border: 0; background: #ffffff; color: #071b3f; font-size: 13px; font-weight: 700">Orders</button>
+<button role="tab" aria-selected="false" style="height: 44px; border-radius: 8px; border: 0; background: transparent; color: #3d4c63; font-size: 13px; font-weight: 600">For sale</button>
+<button role="tab" aria-selected="false" style="height: 44px; border-radius: 8px; border: 0; background: transparent; color: #3d4c63; font-size: 13px; font-weight: 600">Payouts</button>
+</div>
+<section style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; align-items: center; justify-content: space-between">
+<span style="font-size: 13px; font-weight: 600; color: #5a6a82">Order 1006 · Drop Rate store · 22 Dec</span>
+<span style="padding: 4px 10px; border-radius: 999px; background: #fff3d6; color: #7a4b00; font-size: 12px; font-weight: 700">To post</span>
+</div>
+<div style="display: flex; gap: 12px; align-items: center">
+<div data-picture-slot style="width: 44px; height: 62px; border-radius: 5px; background: #dfe7f2; flex: none"></div>
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px">
+<span style="font-size: 15px; font-weight: 700">Mega Charizard X ex</span>
+<span style="font-size: 12px; color: #5a6a82">MEGA Dream ex · 223/193 · PSA 10</span>
+</div>
+<span style="font-size: 15px; font-weight: 800">£47.67</span>
+</div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px">
+<button style="height: 48px; border-radius: 10px; border: 0; background: #1565d8; color: #ffffff; font-size: 14px; font-weight: 700">Mark as posted</button>
+<button style="height: 48px; border-radius: 10px; border: 1.5px solid #071b3f; background: #ffffff; color: #071b3f; font-size: 14px; font-weight: 700">Print label</button>
+</div>
+</section>
+<section style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; align-items: center; justify-content: space-between">
+<span style="font-size: 13px; font-weight: 600; color: #5a6a82">Order 1005 · eBay · 8 Dec</span>
+<span style="padding: 4px 10px; border-radius: 999px; background: #e2f5e8; color: #14602f; font-size: 12px; font-weight: 700">Posted</span>
+</div>
+<div style="display: flex; gap: 12px; align-items: center">
+<div data-picture-slot style="width: 44px; height: 62px; border-radius: 5px; background: #dfe7f2; flex: none"></div>
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px">
+<span style="font-size: 15px; font-weight: 700">Swinub</span>
+<span style="font-size: 12px; color: #5a6a82">Battle Partners · 106/100 · PSA 10</span>
+</div>
+<span style="font-size: 15px; font-weight: 800">£16.54</span>
+</div>
+<div style="display: flex; justify-content: space-between; font-size: 13px; border-top: 1px solid #e2e8f0; padding-top: 12px"><span style="color: #5a6a82">You receive after fees</span><span style="font-weight: 700">£13.92</span></div>
+</section>
+<section style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 14px; display: flex; align-items: center; justify-content: space-between">
+<div style="display: flex; flex-direction: column; gap: 3px">
+<span style="font-size: 12px; font-weight: 600; color: #5a6a82">Next payout · 29 Dec</span>
+<span style="font-size: 22px; font-weight: 800; letter-spacing: -0.02em">£48.75</span>
+</div>
+<button style="height: 44px; padding: 0 6px; border: 0; background: transparent; color: #1565d8; font-size: 14px; font-weight: 600">See payouts</button>
+</section>
+</main>
+<nav aria-label="Main" style="background: #ffffff; border-top: 1px solid #e2e8f0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); padding: 6px 6px 18px">
+<a href="Main.dc.html" style="min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11px; font-weight: 600; color: #5a6a82"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="4" y="7" width="12" height="13" rx="2"/><path d="M8 4h10a2 2 0 0 1 2 2v11"/></svg>Collection</a>
+<a href="Shop.dc.html" style="min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11px; font-weight: 600; color: #5a6a82"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 8h14l-1 12H6z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg>Shop</a>
+<a href="Scan.dc.html" style="min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11px; font-weight: 600; color: #5a6a82"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M7 12h10"/></svg>Scan</a>
+<a href="Selling.dc.html" aria-current="page" style="min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11px; font-weight: 700; color: #1565d8"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 4h7l9 9-7 7-9-9z"/><circle cx="8.5" cy="8.5" r="1.2"/></svg>Sell</a>
+<a href="#profile" style="min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11px; font-weight: 600; color: #5a6a82"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>Profile</a>
+</nav>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
