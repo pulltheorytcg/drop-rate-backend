@@ -155,6 +155,8 @@ class LabelSettings:
     daily_max_spend_minor: int
     max_raw_cards_per_parcel: int
     document_hosts: tuple[str, ...]
+    # Buy the service the buyer chose at checkout when no Shopify codes are set (see service_selection).
+    buyer_service_enabled: bool = False
 
 
 def label_settings() -> LabelSettings:
@@ -185,6 +187,7 @@ def label_settings() -> LabelSettings:
             host.strip().casefold().lstrip(".")
             for host in os.getenv("TCG_SHOPIFY_LABEL_DOCUMENT_HOSTS", "").split(",") if host.strip()
         ),
+        buyer_service_enabled=_flag("TCG_SHOPIFY_LABEL_BUYER_SERVICE_ENABLED"),
     )
 
 
@@ -380,10 +383,41 @@ def service_selection(service: str, settings: LabelSettings) -> dict[str, Any]:
 
     code = settings.service_codes.get(service) or ""
     estimate = int(settings.cost_estimates_minor.get(service) or 0)
-    if not settings.carrier_code or not code or estimate <= 0:
-        raise LabelRefused("SERVICE_NOT_SET_UP")
-    return {"service": service, "carrier_code": settings.carrier_code, "service_code": code,
-            "cost_estimate_minor": estimate}
+    if settings.carrier_code and code and estimate > 0:
+        return {"service": service, "carrier_code": settings.carrier_code, "service_code": code,
+                "cost_estimate_minor": estimate}
+    if settings.buyer_service_enabled and not settings.carrier_code and not code and estimate > 0:
+        # Shopify publishes no list of its carrier and service codes. Without a preferred rate it
+        # buys the delivery method the buyer chose at checkout, so the app names no code and
+        # instead checks (buyer_method_matches) that the buyer's method is the required service.
+        return {"service": service, "carrier_code": BUYER_CHOICE, "service_code": BUYER_CHOICE,
+                "cost_estimate_minor": estimate, "buyer_choice": True}
+    raise LabelRefused("SERVICE_NOT_SET_UP")
+
+
+BUYER_CHOICE = "BUYER_CHOICE"   # stored on the attempt in place of a Shopify code
+_BUYER_METHOD_WORDS = {TRACKED: ("royal mail", "tracked"), SPECIAL_DELIVERY: ("royal mail", "special delivery")}
+BUYER_METHOD_QUERY = """
+query DropRateLabelBuyerMethod($id: ID!) {
+  node(id: $id) { ... on FulfillmentOrder { id deliveryMethod { methodType presentedName } } }
+}
+"""
+
+
+def buyer_method_matches(service: str, fulfilment_order: Any, fulfilment_order_gid: str) -> bool:
+    """True only when the buyer's checkout delivery method is plainly the required Royal Mail service."""
+
+    if not isinstance(fulfilment_order, dict) or fulfilment_order.get("id") != fulfilment_order_gid:
+        return False
+    method = fulfilment_order.get("deliveryMethod")
+    if not isinstance(method, dict) or method.get("methodType") != "SHIPPING":
+        return False
+    name = " ".join(str(method.get("presentedName") or "").lower().split())
+    words = _BUYER_METHOD_WORDS.get(service)
+    if not words or not all(word in name for word in words):
+        return False
+    # A name that mentions both services is not clear enough to buy on.
+    return not (service == TRACKED and "special delivery" in name)
 
 
 def _is_graded(item: Mapping[str, Any]) -> bool:
@@ -1112,6 +1146,10 @@ async def get_label(pool: Any, user_id: UUID, request_id: str, order_item_id: UU
         own_counts = Counter(canonical_shopify_line_gid(i["shopify_line_item_id"]) for i in parcel["items"])
         client = client or _client()
         fulfilment_order_gid = await _fulfilment_order_for(client, settings, order_gid, own_counts)
+        if selection.get("buyer_choice"):
+            chosen = (await _read(client, BUYER_METHOD_QUERY, {"id": fulfilment_order_gid})).get("node")
+            if not buyer_method_matches(selection["service"], chosen, fulfilment_order_gid):
+                raise LabelRefused("SERVICE_NOT_SET_UP")
         shipment = ConfirmedShipment(
             fulfillment_order_gid=fulfilment_order_gid,
             shipping_datetime=datetime.now(timezone.utc) + SHIP_IN,
@@ -1124,6 +1162,7 @@ async def get_label(pool: Any, user_id: UUID, request_id: str, order_item_id: UU
             confirmed_charge_minor=int(selection["cost_estimate_minor"]),
             purchase_journal_reserved=True, physical_custody_verified=True,
             package_type=PACKAGE_TYPE,
+            use_buyer_service=bool(selection.get("buyer_choice")),
         )
         try:
             build_confirmed_label_input(shipment)  # validate before anything is reserved

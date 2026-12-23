@@ -90,6 +90,7 @@ and is then resolved the same way, by reading Shopify.
 | `TCG_SHOPIFY_LABEL_CARRIER_CODE` | empty | Shopify's carrier code for Royal Mail. Empty = refuse. |
 | `TCG_SHOPIFY_LABEL_TRACKED_SERVICE_CODE` | empty | Shopify's service code for Royal Mail Tracked. Empty = refuse. |
 | `TCG_SHOPIFY_LABEL_SPECIAL_DELIVERY_SERVICE_CODE` | empty | Shopify's service code for Special Delivery. Empty = refuse. |
+| `TCG_SHOPIFY_LABEL_BUYER_SERVICE_ENABLED` | `false` | With **no** codes set: buy the delivery method the buyer chose at checkout (see below). |
 | `TCG_SHOPIFY_LABEL_CARRIER_NAME` | `Royal Mail` | Carrier name expected on the bought label (alert if different). |
 | `TCG_SHOPIFY_LABEL_TRACKED_ESTIMATE_MINOR` | `500` | Estimated cost of a Tracked label, in pence (£5.00). Not a limit. |
 | `TCG_SHOPIFY_LABEL_SPECIAL_DELIVERY_ESTIMATE_MINOR` | `1200` | Estimated cost of a Special Delivery label (£12.00). Not a limit. |
@@ -105,13 +106,32 @@ it raises an alert; it cannot stop a purchase at a higher price. The hard limits
 under a lock before each purchase) and `DAILY_MAX_SPEND_MINOR`. No Shopify field returns the charged amount, so it
 cannot be read back automatically; the founder records it from the bill.
 
+## Buying without Shopify's codes (23 Dec 2026)
+
+Shopify has confirmed it publishes no list of the carrier and service codes `preferredRateSelection` needs, and
+the buyer's delivery method on the fulfilment order is a display name, not such a code. So the three code
+variables cannot be filled in with confidence.
+
+With `TCG_SHOPIFY_LABEL_BUYER_SERVICE_ENABLED=true` and all three code variables empty, the app sends no
+preferred rate. Shopify then buys the delivery method the buyer chose and paid for at checkout. Before anything is
+reserved or bought, the app reads that fulfilment order's delivery method and refuses (`SERVICE_NOT_SET_UP`, founder
+alerted) unless it is a shipping method whose name plainly is the required service: "Royal Mail" and "Tracked" for
+Tracked, "Royal Mail" and "Special Delivery" for a card over £75. A name mentioning both, a pick-up or local method,
+or anything unreadable is refused. Every other rule is unchanged (one attempt, daily caps, estimate, carrier check
+on the bought label). The attempt row stores `BUYER_CHOICE` in place of the two codes. If any code variable is set,
+this mode is not used; half-set codes refuse.
+
+Not proven until the first real label: that Shopify does buy the buyer's method when no rate is named
+(Shopify's documentation says it uses its default rate selection).
+
 ## Before switching on (each needs the owner's yes)
 
 1. Merge, then apply the migration through the Supabase migration gate.
 2. In Shopify admin confirm: Shopify Shipping terms accepted; Royal Mail available with Tracked and Special
    Delivery; the app has `write_orders` and `write_merchant_managed_fulfillment_orders`
    (`GET /api/v1/fulfilment/shopify-status` shows `shopify_label_write_scopes_present`).
-3. Get Shopify's exact carrier and service codes for those two Royal Mail services and set the three code variables.
+3. Either set `TCG_SHOPIFY_LABEL_BUYER_SERVICE_ENABLED=true` and leave the three code variables empty (see above),
+   or get Shopify's exact carrier and service codes for those two Royal Mail services and set the three code variables.
    Check the Shopify names listed below against Shopify's Admin API schema for the API version in use.
 4. First real label: set `TCG_SHOPIFY_LABEL_DAILY_MAX_LABELS=1`, then `TCG_SHOPIFY_LABELS_ENABLED=true`.
    On one real paid order of the founder's own stock: save a posting address, tap Get label, then Print label.
