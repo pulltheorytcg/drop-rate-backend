@@ -10,6 +10,8 @@ Brief: docs/ui/app-redesign-20261223/README.md.
 """
 from __future__ import annotations
 
+import re
+
 _BODY = '<body class="'
 _STYLES = (
     '<link rel="stylesheet" href="/assets/dr-ui.css">'
@@ -53,3 +55,24 @@ def stamp_shell(html: str, *, enabled: bool, shop: bool = False, collect: bool =
     return (html.replace(_BODY, marker)
                 .replace("</head>", styles + "</head>")
                 .replace("</body>", scripts + "</body>"))
+
+
+# The public pages (landing, sign in, create account) in the light look, behind
+# TCG_UI_PUBLIC_ENABLED. Stylesheets only: no script, no markup or wording change.
+_PUBLIC_STYLES = ('<link rel="stylesheet" href="/assets/dr-ui.css">'
+                  '<link rel="stylesheet" href="/assets/drui-public.css">')
+
+
+def stamp_public(html: str, *, enabled: bool, kind: str) -> str:
+    """Mark a public page for the light look. ``kind`` is "landing" or "auth".
+
+    Off, or a page without the expected <body class="..."> and </head>: returned unchanged.
+    """
+    if not enabled or kind not in ("landing", "auth") or 'data-drui-public="on"' in html:
+        return html
+    body = re.search(r"<body(?: class=\"([^\"]*)\")?>", html)
+    if body is None or html.count("</head>") != 1:
+        return html
+    classes = ((body.group(1) or "") + f" drui-public-{kind}").strip()
+    marked = html[:body.start()] + f'<body class="{classes}" data-drui-public="on">' + html[body.end():]
+    return marked.replace("</head>", _PUBLIC_STYLES + "</head>", 1)

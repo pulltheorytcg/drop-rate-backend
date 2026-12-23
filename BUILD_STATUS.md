@@ -1,3 +1,12 @@
+## 23 December 2026 — Public pages in the light look, behind `TCG_UI_PUBLIC_ENABLED` (built, OFF)
+
+- **Owner request (23 Dec):** landing page (app.droprate.co.uk) and sign-in page to match the new look. The brief had no approved design for these; this applies the approved colours and type to the existing pages.
+- **Pages:** landing (`seller-hub-launch.html`), sign in (`#auth-view` on `/app`), create account (`/owner/join`).
+- **How:** `stamp_public` in `backend/app/ui_shell.py` adds a body mark and two stylesheets (`dr-ui.css`, `drui-public.css`). No script. No markup, wording, link or form change. The founder dashboard behind sign-in on `/app` is not restyled (rules apply only to `#auth-view`).
+- **Kept dark on purpose:** photo tiles, slab cards, the auction preview mock, app-store badges.
+- **Tests:** `tests/test_ui_public.py`. Pictures: `docs/ui/app-redesign-20261223/public-light-phone-390.png`, `public-light-landing-desktop.png`, `public-light-signin-desktop.png`.
+- **Not done:** `/join` (founder invite page) and the password-reset forms were not pictured; variable not set in Railway.
+
 ## 23 December 2026 — UI-9: the in-app Shop, behind `TCG_UI_SHOP_ENABLED` (built, OFF)
 
 - **Owner go-ahead (23 Dec):** a built-in Shop in the app, connected to Shopify.
