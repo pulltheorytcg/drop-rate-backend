@@ -19,9 +19,13 @@ _SCRIPT = '<script src="/assets/drui-shell.js" defer></script>'
 # UI-4 (collect screens), behind TCG_UI_COLLECT_ENABLED. Only ever added on top of the shell.
 _COLLECT_STYLE = '<link rel="stylesheet" href="/assets/drui-collect.css">'
 _COLLECT_SCRIPT = '<script src="/assets/drui-collect.js" defer></script>'
+# UI-6 (selling), behind TCG_UI_SELL_ENABLED. Only ever added on top of the shell.
+_SELL_STYLE = '<link rel="stylesheet" href="/assets/drui-sell.css">'
+_SELL_SCRIPT = '<script src="/assets/drui-sell.js" defer></script>'
 
 
-def stamp_shell(html: str, *, enabled: bool, shop: bool = False, collect: bool = False) -> str:
+def stamp_shell(html: str, *, enabled: bool, shop: bool = False, collect: bool = False,
+                sell: bool = False) -> str:
     """Return the page with the light shell switched on, or unchanged.
 
     ``shop`` adds the marker the bar reads to draw Shop. Nothing passes it yet: it belongs to
@@ -29,14 +33,18 @@ def stamp_shell(html: str, *, enabled: bool, shop: bool = False, collect: bool =
     unchanged rather than half-stamped.
 
     ``collect`` (UI-4) adds the collect screens' marker, stylesheet and script. It needs the shell:
-    with ``enabled`` off it does nothing.
+    with ``enabled`` off it does nothing. ``sell`` (UI-6) does the same for the selling screens,
+    and is independent of ``collect``.
     """
     if not enabled:
         return html
     if html.count(_BODY) != 1 or html.count("</head>") != 1 or html.count("</body>") != 1:
         return html
     marker = ('<body data-drui-shell="on" ' + ('data-drui-shop="on" ' if shop else "")
-              + ('data-drui-collect="on" ' if collect else "") + 'class="')
+              + ('data-drui-collect="on" ' if collect else "")
+              + ('data-drui-sell="on" ' if sell else "") + 'class="')
+    styles = _STYLES + (_COLLECT_STYLE if collect else "") + (_SELL_STYLE if sell else "")
+    scripts = _SCRIPT + (_COLLECT_SCRIPT if collect else "") + (_SELL_SCRIPT if sell else "")
     return (html.replace(_BODY, marker)
-                .replace("</head>", _STYLES + (_COLLECT_STYLE if collect else "") + "</head>")
-                .replace("</body>", _SCRIPT + (_COLLECT_SCRIPT if collect else "") + "</body>"))
+                .replace("</head>", styles + "</head>")
+                .replace("</body>", scripts + "</body>"))

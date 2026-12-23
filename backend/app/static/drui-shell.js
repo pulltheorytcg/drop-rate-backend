@@ -55,7 +55,8 @@
     ["collection", "Collection", () => activateOwnerView("overview")],
     ...(shop ? [["shop", "Shop", () => document.dispatchEvent(new CustomEvent("drui-shop-requested"))]] : []),
     ["scan", "Scan", () => activateOwnerView("scan", true, true)],
-    ["sell", "Sell", () => activateOwnerView("selling")],
+    // UI-6: once its script has drawn the Selling tabs, Sell opens on Orders, the first tab.
+    ["sell", "Sell", () => activateOwnerView(body.dataset.druiSellReady === "on" ? "sales" : "selling")],
     ["profile", "Profile", () => activateOwnerView("more")],
   ];
 

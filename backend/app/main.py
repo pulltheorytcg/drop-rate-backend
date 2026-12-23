@@ -700,7 +700,8 @@ def create_app() -> FastAPI:
         return HTMLResponse(stamp_shell(
             (STATIC_DIR / "owner.html").read_text(encoding="utf-8"),
             enabled=getattr(settings, "ui_shell_enabled", False),
-            collect=getattr(settings, "ui_collect_enabled", False)))
+            collect=getattr(settings, "ui_collect_enabled", False),
+            sell=getattr(settings, "ui_sell_enabled", False)))
 
     @app.get("/owner/join", include_in_schema=False)
     async def owner_join() -> HTMLResponse:

@@ -216,6 +216,97 @@ def test_the_pages_own_scripts_change_only_behind_the_collect_marks():
     assert '"Value pending"' in portal                          # today's words stay for everyone else
 
 
+# ---- UI-6: selling as one area with three tabs, behind its own switch -------------------------------------------
+
+SELL_STYLE = '<link rel="stylesheet" href="/assets/drui-sell.css">'
+SELL_SCRIPT = '<script src="/assets/drui-sell.js" defer></script>'
+
+
+def test_sell_adds_its_marker_stylesheet_and_script_only_with_the_shell_and_apart_from_collect():
+    assert stamp_shell(OWNER, enabled=False, sell=True) is OWNER             # no shell, no selling tabs
+    shell_only = stamp_shell(OWNER, enabled=True)
+    assert "drui-sell" not in shell_only
+    assert "drui-sell" not in stamp_shell(OWNER, enabled=True, collect=True)  # UI-4 on does not bring UI-6
+    sell = stamp_shell(OWNER, enabled=True, sell=True)
+    assert '<body data-drui-shell="on" data-drui-sell="on" class="' in sell
+    assert "drui-collect" not in sell                                        # and UI-6 on does not bring UI-4
+    assert sell.replace(' data-drui-sell="on"', "").replace(SELL_STYLE, "").replace(SELL_SCRIPT, "") == shell_only
+    assert sell.index("/assets/drui-shell.css") < sell.index(SELL_STYLE) < sell.index("</head>")
+    assert sell.index("/assets/drui-shell.js") < sell.index(SELL_SCRIPT) < sell.index("</body>")
+    assert stamp_shell(sell, enabled=True, sell=True) == sell
+    both = stamp_shell(OWNER, enabled=True, collect=True, sell=True)
+    assert both.replace(' data-drui-sell="on"', "").replace(SELL_STYLE, "").replace(SELL_SCRIPT, "") \
+        == stamp_shell(OWNER, enabled=True, collect=True)
+
+
+@pytest.mark.parametrize("shell,sell,expected", [
+    (None, None, (False, False)), ("true", None, (True, False)), ("true", "true", (True, True)),
+    (None, "true", (False, False)), ("true", "maybe", (True, False)), ("false", "true", (False, False)),
+])
+def test_served_page_carries_sell_only_when_both_switches_are_on(monkeypatch, shell, sell, expected):
+    monkeypatch.delenv("TCG_UI_COLLECT_ENABLED", raising=False)
+    if sell is None:
+        monkeypatch.delenv("TCG_UI_SELL_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("TCG_UI_SELL_ENABLED", sell)
+    page = _client(monkeypatch, shell).get("/owner")
+    assert page.status_code == 200
+    assert ('data-drui-shell="on"' in page.text, 'data-drui-sell="on"' in page.text) == expected
+    assert ("/assets/drui-sell.js" in page.text, "/assets/drui-sell.css" in page.text) == (expected[1], expected[1])
+    assert "drui-collect" not in page.text
+    if expected == (False, False):
+        assert _unversioned(page.text) == _unversioned(OWNER)
+    assert "unsafe-inline" not in page.headers["content-security-policy"]
+
+
+def test_sell_switch_is_off_unless_set(monkeypatch):
+    for name in ("TCG_DATABASE_URL", "TCG_AUTH_ISSUER", "TCG_AUTH_AUDIENCE", "TCG_SUPABASE_PUBLISHABLE_KEY"):
+        monkeypatch.setenv(name, {"TCG_DATABASE_URL": "postgresql://invalid.example/unused",
+                                  "TCG_AUTH_ISSUER": "https://example.supabase.co/auth/v1",
+                                  "TCG_AUTH_AUDIENCE": "authenticated"}.get(name, "test-only-public-key"))
+    for value, expected in ((None, False), ("false", False), ("true", True), ("maybe", False)):
+        if value is None:
+            monkeypatch.delenv("TCG_UI_SELL_ENABLED", raising=False)
+        else:
+            monkeypatch.setenv("TCG_UI_SELL_ENABLED", value)
+        get_settings.cache_clear()
+        try:
+            assert get_settings().ui_sell_enabled is expected, value
+        finally:
+            get_settings.cache_clear()
+
+
+def test_sell_stylesheet_waits_for_its_script_and_the_script_is_presentation_only():
+    css = COMMENT.sub("", (STATIC / "drui-sell.css").read_text(encoding="utf-8"))
+    for prelude in re.findall(r"([^{}]+)\{", css):
+        for selector in re.split(r",(?![^()]*\))", prelude):
+            selector = selector.strip()
+            if selector and not selector.startswith("@"):
+                assert re.match(r'body[^ ]*\[data-drui-sell-ready="on"\]', selector), selector
+    tokens = set(re.findall(r"(--drui-[a-z0-9-]+)\s*:", (STATIC / "dr-ui.css").read_text(encoding="utf-8")))
+    assert set(re.findall(r"var\((--drui-[a-z0-9-]+)", css)) <= tokens
+    assert sorted(set(re.findall(r"#[0-9a-fA-F]{3,8}\b", css))) == ["#ffffff"]
+    script = (STATIC / "drui-sell.js").read_text(encoding="utf-8")
+    code = re.sub(r"(?m)^\s*//.*$", "", COMMENT.sub("", script))
+    for forbidden in ("fetch(", "apiRequest", "XMLHttpRequest", "localStorage", "sessionStorage", "access_token",
+                      "innerHTML", "document.cookie", "/api/", ".style.", "formatMoney", "_minor"):
+        assert forbidden not in code, forbidden
+    assert code.rstrip().endswith('body.dataset.druiSellReady = "on";\n})();')     # the mark is the last thing it does
+    assert 'body.dataset.druiShellReady !== "on"' in code
+
+
+def test_the_pages_own_script_changes_only_behind_the_sell_mark_and_uses_the_servers_own_test():
+    """owner-portal.js gained one thing for UI-6: a sold row whose fees are not recorded says so in words.
+    The test for "recorded" is the server's own ``financials_complete``; nothing is worked out in the page."""
+    portal = (STATIC / "owner-portal.js").read_text(encoding="utf-8")
+    guard = 'if (document.body.dataset.druiSellReady === "on" && !item.financials_complete) {'
+    assert portal.count(guard) == 1 and portal.count("druiSell") == 1
+    block = portal[portal.index(guard):]
+    block = block[:block.index("body.append(row);")]
+    assert block.split("\n")[1].strip() == 'row.children[6].textContent = "Fees not settled yet";'
+    assert block.strip().endswith("}") and block.count(";") == 1          # one statement, no arithmetic
+
+
 # ---- the stylesheet ---------------------------------------------------------------------------------------------
 
 def _declarations(block: str) -> dict[str, str]:

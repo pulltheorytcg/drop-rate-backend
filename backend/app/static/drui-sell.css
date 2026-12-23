@@ -1,0 +1,60 @@
+/* Selling as one area with three tabs (UI-6, 23 Dec 2026). Linked only when TCG_UI_SHELL_ENABLED
+   and TCG_UI_SELL_ENABLED are both on. Every rule starts from body[data-drui-sell-ready="on"],
+   the mark drui-sell.js sets, so if that script does not run the selling screens stay as the
+   shell alone shows them.
+
+   A temporary sheet over the older ones, like drui-shell.css; it uses !important only where
+   they do, and defines no button or tag. The tabs themselves are drui-tabs in dr-ui.css. */
+
+body.premium-hub[data-drui-sell-ready="on"] .drui-sell-tabs{margin:0 0 16px}
+body.premium-hub[data-drui-sell-ready="on"] .drui-sell-tabs[hidden]{display:none}
+@media (min-width:1001px){
+  body.premium-hub[data-drui-sell-ready="on"] .drui-sell-tabs{max-width:420px}
+}
+
+/* The tabs are the way between these screens: the older "back to Selling" buttons give way. */
+body.premium-hub[data-drui-sell-ready="on"] :is(#owner-view-sales,#owner-view-balance,#owner-view-settlements) .workspace-back{display:none!important}
+
+/* ---- Orders ---- */
+/* To post comes first; the totals and the sold list follow it. */
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales{display:flex;flex-direction:column;gap:16px}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales.hidden{display:none}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > *{margin:0!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > #owner-dispatch-review{order:1}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker{order:2}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > :not(#owner-dispatch-review,.owner-payout-tracker){order:3}
+/* An order to post: one main button. */
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-fulfill{min-height:48px!important;padding:0 20px!important;background:var(--drui-action)!important;border:1px solid var(--drui-action)!important;border-radius:var(--drui-radius-control)!important;color:#ffffff!important;font-size:15px!important;font-weight:700!important;box-shadow:none!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-fulfill:hover{background:var(--drui-action-hover)!important}
+
+/* Next payout: the page's own card, as one row. */
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker{display:grid!important;grid-template-columns:1fr auto;align-items:center;gap:4px 12px;padding:14px!important;background:var(--drui-surface)!important;border:1px solid var(--drui-line)!important;border-radius:var(--drui-radius-card)!important;box-shadow:none!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker .owner-payout-tracker-icon{display:none!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker .owner-payout-tracker-copy{grid-column:1;min-width:0}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker .owner-payout-tracker-copy > span{font-size:13px!important;color:var(--drui-muted)!important;letter-spacing:0!important;text-transform:none!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker .owner-payout-tracker-copy > strong{display:block;font-size:15px!important;font-weight:700!important;color:var(--drui-ink)!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker .owner-payout-tracker-copy > small{display:block;font-size:13px!important;color:var(--drui-muted)!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker .owner-payout-tracker-amount{grid-column:1;display:flex;align-items:baseline;gap:8px}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker .owner-payout-tracker-amount > strong{font-size:22px!important;font-weight:800!important;letter-spacing:-.03em;color:var(--drui-ink)!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker > button{grid-column:2;grid-row:1 / span 2;min-height:44px;padding:0 6px!important;background:none!important;border:0!important;box-shadow:none!important;color:var(--drui-action)!important;font-size:15px!important;font-weight:600!important}
+
+/* A sold card whose fees are not recorded says so in words (owner-portal.js); on a phone the words sit under the name. */
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .hub-transaction-heading{flex-wrap:wrap}
+
+/* ---- For sale ---- */
+/* Orders and Payouts are tabs now: the links to them from this screen, and its copy of the payout figures, give way. */
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-selling :is(.hub-selling-destinations,.hub-selling-destination,[data-owner-jump="sales"],[data-owner-jump="balance"]){display:none!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-selling .owner-selling-summary .owner-hero-money{display:none!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-selling .owner-selling-intro > h2{display:none}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-selling .owner-hero-primary{min-height:52px!important;background:var(--drui-action)!important;border:1px solid var(--drui-action)!important;border-radius:var(--drui-radius-control)!important;color:#ffffff!important;font-size:15px!important;font-weight:700!important;box-shadow:none!important}
+
+/* ---- Payouts ---- */
+body.premium-hub[data-drui-sell-ready="on"] :is(.drui-sell-more,.drui-sell-back){margin:8px 0}
+
+/* ---- Profile: Orders and Sale breakdowns are inside Selling; one Payouts row stays. ---- */
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-more .workspace-tool-grid :is([data-owner-jump="sales"],[data-owner-jump="settlements"]){display:none!important}
+
+/* The order's own label, in the shared tag colours. */
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-pill{border:0!important;border-radius:999px!important;padding:3px 10px!important;font-size:12px!important;font-weight:700!important;background:var(--drui-tag-detail-bg)!important;color:var(--drui-tag-detail-ink)!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-pill[data-drui-sell-state="needs"]{background:var(--drui-tag-needs-bg)!important;color:var(--drui-tag-needs-ink)!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-pill[data-drui-sell-state="done"]{background:var(--drui-tag-done-bg)!important;color:var(--drui-tag-done-ink)!important}

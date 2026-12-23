@@ -121,6 +121,12 @@
 }
 
 /* The Profile screen's own two parts: who is signed in, and Sign out. */
+/* Tabs: two to four views of one area (Selling: Orders, For sale, Payouts). One drui-tab carries aria-selected="true". */
+.drui-tabs{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:4px;padding:4px;border-radius:var(--drui-radius-card);background:var(--drui-tag-detail-bg)}
+.drui-tab{min-height:var(--drui-tap);padding:0 8px;border:0;border-radius:var(--drui-radius-control);background:transparent;color:var(--drui-muted);font:inherit;font-size:14px;font-weight:600;cursor:pointer}
+.drui-tab:hover{color:var(--drui-ink)}
+.drui-tab[aria-selected="true"]{background:var(--drui-surface);color:var(--drui-ink);font-weight:700}
+.drui-tab:focus-visible{outline:3px solid var(--drui-brand-blue);outline-offset:2px}
 .drui-profile-who{display:flex;flex-direction:column;gap:4px;margin-bottom:16px}
 .drui-profile-store{display:flex;align-items:center;min-height:var(--drui-tap);margin-top:24px}
 .drui-profile-signout{margin-top:12px}

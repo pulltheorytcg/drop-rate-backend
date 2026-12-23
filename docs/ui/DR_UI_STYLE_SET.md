@@ -39,3 +39,10 @@ deleted with them. New buttons and tags still belong here, in `dr-ui.css`.
 approved design when `TCG_UI_COLLECT_ENABLED` is on (with the shell). Like `drui-shell.css` the stylesheet
 is temporary and defines no button or tag: the screens use `drui-button--main`, `drui-button--second`,
 `drui-filter`, `drui-tag--needs` and `drui-value` from `dr-ui.css`.
+
+## Tabs (UI-6, 23 Dec 2026)
+
+`drui-tabs` holds two to four `drui-tab` buttons for views of one area; the open one carries
+`aria-selected="true"`. Each tab is at least 44 px tall. Selling uses it for Orders, For sale and Payouts
+(`drui-sell.js`, behind `TCG_UI_SELL_ENABLED`). Do not use tabs for filters: those are `drui-filter`.
+`drui-sell.css`, like `drui-shell.css` and `drui-collect.css`, is temporary and defines no button or tag.

@@ -1716,6 +1716,13 @@ function renderSales(items) {
       }
       row.append(cell);
     });
+    // UI-6 (23 Dec 2026, TCG_UI_SELL_ENABLED): "what you receive" is shown only when the sale's fees and
+    // postage are recorded (the server's own test, the same one behind the Status column). Until then the
+    // cell says so in words, so the phone cards built from this table say the same. Only once drui-sell.js
+    // has run; otherwise the row is exactly as before.
+    if (document.body.dataset.druiSellReady === "on" && !item.financials_complete) {
+      row.children[6].textContent = "Fees not settled yet";
+    }
     body.append(row);
   }
 }
