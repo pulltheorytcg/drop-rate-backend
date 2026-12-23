@@ -32,3 +32,10 @@ Items are `drui-bar-item`; the current one carries `aria-current="page"`. It is 
 only when `TCG_UI_SHELL_ENABLED` is on. `drui-shell.css` is not part of the style set: it is a temporary
 sheet that gives the older stylesheets light colours until each screen is moved (UI-4 to UI-8), and it is
 deleted with them. New buttons and tags still belong here, in `dr-ui.css`.
+
+## Collect screens (UI-4, 23 Dec 2026)
+
+`drui-collect.css` and `drui-collect.js` lay the summary, Collection, Item and Search screens out to the
+approved design when `TCG_UI_COLLECT_ENABLED` is on (with the shell). Like `drui-shell.css` the stylesheet
+is temporary and defines no button or tag: the screens use `drui-button--main`, `drui-button--second`,
+`drui-filter`, `drui-tag--needs` and `drui-value` from `dr-ui.css`.

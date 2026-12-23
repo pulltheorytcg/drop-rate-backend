@@ -16,20 +16,27 @@ _STYLES = (
     '<link rel="stylesheet" href="/assets/drui-shell.css">'
 )
 _SCRIPT = '<script src="/assets/drui-shell.js" defer></script>'
+# UI-4 (collect screens), behind TCG_UI_COLLECT_ENABLED. Only ever added on top of the shell.
+_COLLECT_STYLE = '<link rel="stylesheet" href="/assets/drui-collect.css">'
+_COLLECT_SCRIPT = '<script src="/assets/drui-collect.js" defer></script>'
 
 
-def stamp_shell(html: str, *, enabled: bool, shop: bool = False) -> str:
+def stamp_shell(html: str, *, enabled: bool, shop: bool = False, collect: bool = False) -> str:
     """Return the page with the light shell switched on, or unchanged.
 
     ``shop`` adds the marker the bar reads to draw Shop. Nothing passes it yet: it belongs to
     UI-9's own switch. A page that does not have each expected anchor exactly once is returned
     unchanged rather than half-stamped.
+
+    ``collect`` (UI-4) adds the collect screens' marker, stylesheet and script. It needs the shell:
+    with ``enabled`` off it does nothing.
     """
     if not enabled:
         return html
     if html.count(_BODY) != 1 or html.count("</head>") != 1 or html.count("</body>") != 1:
         return html
-    marker = '<body data-drui-shell="on" ' + ('data-drui-shop="on" ' if shop else "") + 'class="'
+    marker = ('<body data-drui-shell="on" ' + ('data-drui-shop="on" ' if shop else "")
+              + ('data-drui-collect="on" ' if collect else "") + 'class="')
     return (html.replace(_BODY, marker)
-                .replace("</head>", _STYLES + "</head>")
-                .replace("</body>", _SCRIPT + "</body>"))
+                .replace("</head>", _STYLES + (_COLLECT_STYLE if collect else "") + "</head>")
+                .replace("</body>", _SCRIPT + (_COLLECT_SCRIPT if collect else "") + "</body>"))

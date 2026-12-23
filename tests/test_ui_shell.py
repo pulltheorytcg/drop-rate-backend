@@ -135,6 +135,87 @@ def test_only_the_seller_page_is_stamped(monkeypatch):
     assert main.count("stamp_shell(") == 1
 
 
+# ---- UI-4: the collect screens, behind their own switch ----------------------------------------------------------
+
+COLLECT_STYLE = '<link rel="stylesheet" href="/assets/drui-collect.css">'
+COLLECT_SCRIPT = '<script src="/assets/drui-collect.js" defer></script>'
+
+
+def test_collect_adds_its_marker_stylesheet_and_script_after_the_shells_and_only_with_the_shell():
+    assert stamp_shell(OWNER, enabled=False, collect=True) is OWNER          # no shell, no collect
+    shell_only = stamp_shell(OWNER, enabled=True)
+    assert "drui-collect" not in shell_only                                  # the shell alone adds nothing of UI-4's
+    both = stamp_shell(OWNER, enabled=True, collect=True)
+    assert '<body data-drui-shell="on" data-drui-collect="on" class="' in both
+    assert both.replace(' data-drui-collect="on"', "").replace(COLLECT_STYLE, "").replace(COLLECT_SCRIPT, "") == shell_only
+    assert both.index("/assets/drui-shell.css") < both.index(COLLECT_STYLE) < both.index("</head>")
+    assert both.index("/assets/drui-shell.js") < both.index(COLLECT_SCRIPT) < both.index("</body>")
+    assert stamp_shell(both, enabled=True, collect=True) == both
+
+
+@pytest.mark.parametrize("shell,collect,expected", [
+    (None, None, (False, False)), ("true", None, (True, False)), ("true", "true", (True, True)),
+    (None, "true", (False, False)), ("true", "maybe", (True, False)), ("false", "true", (False, False)),
+])
+def test_served_page_carries_collect_only_when_both_switches_are_on(monkeypatch, shell, collect, expected):
+    if collect is None:
+        monkeypatch.delenv("TCG_UI_COLLECT_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("TCG_UI_COLLECT_ENABLED", collect)
+    page = _client(monkeypatch, shell).get("/owner")
+    assert page.status_code == 200
+    assert ('data-drui-shell="on"' in page.text, 'data-drui-collect="on"' in page.text) == expected
+    assert ("/assets/drui-collect.js" in page.text, "/assets/drui-collect.css" in page.text) == (expected[1], expected[1])
+    if expected == (False, False):
+        assert _unversioned(page.text) == _unversioned(OWNER)
+    assert "unsafe-inline" not in page.headers["content-security-policy"]
+
+
+def test_collect_switch_is_off_unless_set(monkeypatch):
+    for name in ("TCG_DATABASE_URL", "TCG_AUTH_ISSUER", "TCG_AUTH_AUDIENCE", "TCG_SUPABASE_PUBLISHABLE_KEY"):
+        monkeypatch.setenv(name, {"TCG_DATABASE_URL": "postgresql://invalid.example/unused",
+                                  "TCG_AUTH_ISSUER": "https://example.supabase.co/auth/v1",
+                                  "TCG_AUTH_AUDIENCE": "authenticated"}.get(name, "test-only-public-key"))
+    for value, expected in ((None, False), ("false", False), ("true", True), ("maybe", False)):
+        if value is None:
+            monkeypatch.delenv("TCG_UI_COLLECT_ENABLED", raising=False)
+        else:
+            monkeypatch.setenv("TCG_UI_COLLECT_ENABLED", value)
+        get_settings.cache_clear()
+        try:
+            assert get_settings().ui_collect_enabled is expected, value
+        finally:
+            get_settings.cache_clear()
+
+
+def test_collect_stylesheet_waits_for_its_script_and_the_script_is_presentation_only():
+    css = COMMENT.sub("", (STATIC / "drui-collect.css").read_text(encoding="utf-8"))
+    for prelude in re.findall(r"([^{}]+)\{", css):
+        for selector in re.split(r",(?![^()]*\))", prelude):
+            selector = selector.strip()
+            if selector and not selector.startswith("@"):
+                assert re.match(r'body[^ ]*\[data-drui-collect-ready="on"\]', selector), selector
+    tokens = set(re.findall(r"(--drui-[a-z0-9-]+)\s*:", (STATIC / "dr-ui.css").read_text(encoding="utf-8")))
+    assert set(re.findall(r"var\((--drui-[a-z0-9-]+)", css)) <= tokens
+    assert sorted(set(re.findall(r"#[0-9a-fA-F]{3,8}\b", css))) == ["#ffffff"]      # white text on the action colour
+    script = (STATIC / "drui-collect.js").read_text(encoding="utf-8")
+    code = re.sub(r"(?m)^\s*//.*$", "", COMMENT.sub("", script))
+    for forbidden in ("fetch(", "apiRequest", "XMLHttpRequest", "localStorage", "sessionStorage", "access_token",
+                      "innerHTML", "document.cookie", "/api/", ".style."):
+        assert forbidden not in code, forbidden
+    assert code.rindex('body.dataset.druiCollectReady = "on"') > code.rindex("search.append(other)")
+    assert 'body.dataset.druiShellReady !== "on"' in code      # never without the shell
+
+
+def test_the_pages_own_scripts_change_only_behind_the_collect_marks():
+    """owner-portal.js gained two things for UI-4. Each is behind a mark only the collect switch sets."""
+    portal = (STATIC / "owner-portal.js").read_text(encoding="utf-8")
+    assert portal.count('document.body.dataset.druiCollect === "on"') == 1
+    assert portal.count('document.body.dataset.druiCollectReady === "on"') == 1
+    assert portal.count("druiCollect") == 2
+    assert '"Value pending"' in portal                          # today's words stay for everyone else
+
+
 # ---- the stylesheet ---------------------------------------------------------------------------------------------
 
 def _declarations(block: str) -> dict[str, str]:

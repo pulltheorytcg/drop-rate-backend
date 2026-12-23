@@ -583,7 +583,9 @@ function renderInventoryCards(items) {
     const storeText = sellingPriceText(item);
     const storeLabel = "Selling price";
     for (const [labelText, valueText] of [
-      ["Market value", (item.reference_value || item.drop_rate_estimate) ? window.DropRateReferenceValue.compactText(item, formatMoney) : item.market_value_minor == null ? "Value pending" : formatMoney(item.market_value_minor)],
+      ["Market value", (item.reference_value || item.drop_rate_estimate) ? window.DropRateReferenceValue.compactText(item, formatMoney) : item.market_value_minor == null
+        // UI-4 (TCG_UI_COLLECT_ENABLED): the same words as the summary's rows. Unchanged without the switch.
+        ? (document.body.dataset.druiCollectReady === "on" ? "No price yet" : "Value pending") : formatMoney(item.market_value_minor)],
       [storeLabel, storeText],
     ]) {
       if (labelText === storeLabel && !sellingCopies(item).length) continue;
@@ -717,6 +719,22 @@ function renderOverviewLatestInventory(items) {
     status.title = item.group_status_description || "";
     copy.append(name, detail, status);
     card.append(copy);
+    // UI-4 (23 Dec 2026, TCG_UI_COLLECT_ENABLED): the approved summary shows each row's value, in the
+    // same words the collection card uses. The value is added hidden; drui-collect.css shows it once
+    // drui-collect.js has run. Without the switch the row is exactly as before.
+    if (document.body.dataset.druiCollect === "on") {
+      const priced = item.reference_value || item.drop_rate_estimate || item.market_value_minor != null;
+      const value = document.createElement("span");
+      value.className = priced ? "drui-value drui-collect-latest-value" : "drui-value drui-value--missing drui-collect-latest-value";
+      value.textContent = !priced ? "No price yet"
+        : (item.reference_value || item.drop_rate_estimate)
+          ? window.DropRateReferenceValue.compactText(item, formatMoney).replace(/^Value:\s*/, "")
+          : formatMoney(item.market_value_minor);
+      value.hidden = true;
+      card.append(value);
+      // On your own collection "In collection" is true of every such row; any other state still shows.
+      if (status.textContent === CARD_STATUS.collection) status.classList.add("drui-collect-plain-state");
+    }
     container.append(card);
   }
 }
