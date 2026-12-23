@@ -1,3 +1,16 @@
+## 23 December 2026 — Shared style set for the app: one file for buttons, tags and fields (branch `claude/dr-ui-foundation`; no migration, no switch, no screen changed)
+
+- **Owner (23 Dec):** rework the app's look to match the Shopify store; a lot of buttons, signs and tags look bad and out of place. Design approved the same day: https://claude.ai/artifact/2iTay43c6a2YWYRBqUVWfv
+- **Found (`main` at `5d42920`):** 40 stylesheets, 518 KB, 1,211 different hex colours, 970 `!important`, 61 button or tag class names spread over the feature stylesheets; `owner.html` loads 30 stylesheets.
+- **Added:** `backend/app/static/dr-ui.css`: the store's colours as tokens, 4 buttons (main, second, quiet, danger), 5 tags (detail, info, done, needs you, problem), fields, filters, cards, bottom sheet, values, table. Every class starts `drui-`, so no existing screen changes.
+- **Added:** `backend/app/static/dr-ui-reference.html` (`/assets/dr-ui-reference.html`): every part on one page; no script, no inline styles (the page policy is `style-src 'self'`), no account data, `noindex`.
+- **Colour note:** buttons use `#1565d8`, not the store's `#1f7bf2`: white text on `#1f7bf2` is about 4:1 and fails WCAG AA. `#1f7bf2` stays as an accent.
+- **Guard:** `tests/test_dr_ui_foundation.py` (8 tests): classes and tokens namespaced, no `!important`, tokens defined, text contrast at least 4.5:1, exactly 4 buttons and 5 tags, controls at least 44 px, reference page uses only the shared classes, and no new button or tag class name in any other stylesheet (`tests/fixtures/dr_ui_legacy_classes.json` lists today's 61; it may only get shorter).
+- **Tests:** the 8 new tests, `tests/test_static_files_are_text.py` and `tests/test_static_no_injected_styles.py` pass locally. The full pytest suite was NOT run locally (no `fastapi` in the session that wrote this); it runs in CI.
+- **Looked at:** the reference page rendered at 420 px and 1,100 px wide in headless Chrome, from a local copy. Not checked on a real phone.
+- **Unchanged:** every screen, route, rule and piece of data. Nothing uses the new classes yet.
+- **Not done:** moving any screen onto the style set. The account and admin separation stays with Plan 32 (PR #1669); this is only the shared look.
+- **Docs:** `docs/ui/DR_UI_STYLE_SET.md`.
 ## 23 December 2026 — iPhone home screen shows the Drop Rate logo, not a letter "D" (branch `claude/iphone-home-screen-icon`; no migration, no switch)
 
 - **Owner (23 Dec, with a screenshot of his iPhone):** Drop Rate was added to the Home Screen from Safari and shows a plain "D" tile; make it show the logo like a real app.

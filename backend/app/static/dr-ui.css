@@ -1,0 +1,117 @@
+/* Drop Rate shared style set (UI-2, 23 Dec 2026).
+   One source for colours, buttons, tags, fields, filters, cards, sheets and tables.
+   Colours come from the Shopify store (storefront/theme/snippets/dr-brand-system.liquid).
+   Every class starts with "drui-" and every token with "--drui-", so loading this file
+   changes nothing on a page until that page uses these classes.
+   New button or tag styles belong here, not in a feature stylesheet
+   (tests/test_dr_ui_foundation.py). */
+@font-face{font-family:"Inter";src:url("/assets/fonts/InterVariable.woff2") format("woff2");font-weight:100 900;font-style:normal;font-display:swap}
+:root{
+  --drui-ink:#071b3f;
+  --drui-ink-soft:#13223b;
+  --drui-action:#1565d8;        /* buttons and links: white text on it is 5.5:1 */
+  --drui-action-hover:#0d4fb0;
+  --drui-brand-blue:#1f7bf2;    /* accents only: white text on it is about 4:1 */
+  --drui-cyan:#28d7eb;          /* small accents only */
+  --drui-muted:#5a6a82;
+  --drui-line:#e2e8f0;
+  --drui-field-line:#c9d3e0;
+  --drui-bg:#f4f7fb;
+  --drui-surface:#ffffff;
+  --drui-danger:#b3261e;
+  --drui-tag-detail-bg:#eef2f6;  --drui-tag-detail-ink:#26364a;
+  --drui-tag-info-bg:#e3effe;    --drui-tag-info-ink:#0d4fb0;
+  --drui-tag-done-bg:#e2f5e8;    --drui-tag-done-ink:#14602f;
+  --drui-tag-needs-bg:#fff3d6;   --drui-tag-needs-ink:#7a4b00;
+  --drui-tag-problem-bg:#fde7e5; --drui-tag-problem-ink:#8c1d18;
+  --drui-radius-control:10px;
+  --drui-radius-card:14px;
+  --drui-radius-pill:999px;
+  --drui-tap:44px;
+  --drui-font:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+}
+
+/* Page ground and text. Put drui-page on a screen's outer element. */
+.drui-page{background:var(--drui-bg);color:var(--drui-ink);font-family:var(--drui-font);font-size:15px;line-height:1.4}
+.drui-page *{box-sizing:border-box}
+.drui-title{margin:0;font-size:30px;line-height:1.05;font-weight:800;letter-spacing:-.04em;color:var(--drui-ink)}
+.drui-title-dot{color:var(--drui-brand-blue)}
+.drui-heading{margin:0;font-size:17px;font-weight:800;letter-spacing:-.02em;color:var(--drui-ink)}
+.drui-eyebrow{margin:0;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--drui-action)}
+.drui-muted{color:var(--drui-muted)}
+.drui-link{color:var(--drui-action);font-weight:600;text-decoration:none}
+.drui-link:hover{color:var(--drui-action-hover)}
+
+/* Four buttons. One drui-button--main per screen. */
+.drui-button{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:0 18px;
+  border-radius:var(--drui-radius-control);border:1.5px solid transparent;font:inherit;font-size:15px;font-weight:700;
+  line-height:1.2;text-decoration:none;cursor:pointer}
+.drui-button--main{background:var(--drui-action);color:#ffffff;min-height:52px}
+.drui-button--main:hover{background:var(--drui-action-hover)}
+.drui-button--second{background:var(--drui-surface);color:var(--drui-ink);border-color:var(--drui-ink)}
+.drui-button--second:hover{background:var(--drui-bg)}
+.drui-button--quiet{background:transparent;color:var(--drui-action);font-weight:600;min-height:var(--drui-tap);padding:0 6px}
+.drui-button--quiet:hover{color:var(--drui-action-hover)}
+.drui-button--danger{background:var(--drui-surface);color:var(--drui-danger);border-color:var(--drui-danger)}
+.drui-button--danger:hover{background:var(--drui-tag-problem-bg)}
+.drui-button--wide{display:flex;width:100%}
+.drui-button:disabled,.drui-button[aria-disabled="true"]{background:var(--drui-line);border-color:var(--drui-line);color:var(--drui-muted);cursor:not-allowed}
+.drui-button:focus-visible,.drui-filter:focus-visible,.drui-field:focus-visible,.drui-link:focus-visible{outline:3px solid var(--drui-brand-blue);outline-offset:2px}
+
+/* Five tags. A tag says what something is; it is never a button. */
+.drui-tag{display:inline-flex;align-items:center;padding:4px 10px;border-radius:var(--drui-radius-pill);
+  font-size:12px;font-weight:700;line-height:1.2;white-space:nowrap}
+.drui-tag--detail{background:var(--drui-tag-detail-bg);color:var(--drui-tag-detail-ink)}
+.drui-tag--info{background:var(--drui-tag-info-bg);color:var(--drui-tag-info-ink)}
+.drui-tag--done{background:var(--drui-tag-done-bg);color:var(--drui-tag-done-ink)}
+.drui-tag--needs{background:var(--drui-tag-needs-bg);color:var(--drui-tag-needs-ink)}
+.drui-tag--problem{background:var(--drui-tag-problem-bg);color:var(--drui-tag-problem-ink)}
+
+/* Fields and filters. */
+.drui-label{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:600;color:var(--drui-ink)}
+.drui-field{min-height:48px;padding:0 14px;border:1px solid var(--drui-field-line);border-radius:var(--drui-radius-control);
+  background:var(--drui-surface);color:var(--drui-ink);font:inherit;font-size:16px}
+.drui-field::placeholder{color:var(--drui-muted)}
+.drui-filter{display:inline-flex;align-items:center;min-height:var(--drui-tap);padding:0 16px;border-radius:var(--drui-radius-pill);
+  border:1px solid var(--drui-field-line);background:var(--drui-surface);color:var(--drui-ink);font:inherit;font-size:13px;
+  font-weight:600;white-space:nowrap;cursor:pointer}
+.drui-filter[aria-pressed="true"],.drui-filter[aria-selected="true"]{background:var(--drui-ink);border-color:var(--drui-ink);color:#ffffff;font-weight:700}
+
+/* Cards, rows and the bottom sheet. */
+.drui-card{background:var(--drui-surface);border:1px solid var(--drui-line);border-radius:var(--drui-radius-card);padding:14px}
+.drui-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--drui-line)}
+.drui-row:first-child{border-top:0}
+.drui-sheet{background:var(--drui-surface);border-radius:20px 20px 0 0;padding:10px 16px 16px}
+
+/* Values. A missing value is words, never £0. */
+.drui-value{font-size:22px;font-weight:800;letter-spacing:-.03em;color:var(--drui-ink)}
+.drui-value--large{font-size:32px}
+.drui-value--missing{font-size:15px;font-weight:600;letter-spacing:0;color:var(--drui-muted)}
+.drui-value-note{font-size:13px;color:var(--drui-muted)}
+
+/* Tables (internal screens). */
+.drui-table{width:100%;border-collapse:separate;border-spacing:0;font-size:14px}
+.drui-table th,.drui-table td{padding:12px 14px;text-align:left;border-bottom:1px solid var(--drui-line)}
+.drui-table thead th{font-size:12px;font-weight:600;color:var(--drui-muted)}
+.drui-table tbody tr:last-child th,.drui-table tbody tr:last-child td{border-bottom:0}
+
+.drui-scroll-x{overflow-x:auto}
+
+/* The reference page only (dr-ui-reference.html). Pages may not carry inline styles (style-src 'self'). */
+.drui-ref-body{margin:0}
+.drui-ref{max-width:960px;margin:0 auto;padding:32px 16px 64px;display:flex;flex-direction:column;gap:28px}
+.drui-ref-group{display:flex;flex-direction:column;gap:12px}
+.drui-ref-line{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+.drui-ref-swatches{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:10px}
+.drui-ref-swatch{height:52px;border-radius:var(--drui-radius-control);border:1px solid var(--drui-field-line)}
+.drui-ref-swatch--ink{background:var(--drui-ink)}
+.drui-ref-swatch--action{background:var(--drui-action)}
+.drui-ref-swatch--brand-blue{background:#1f7bf2}
+.drui-ref-swatch--cyan{background:var(--drui-cyan)}
+.drui-ref-swatch--muted{background:var(--drui-muted)}
+.drui-ref-swatch--line{background:var(--drui-line)}
+.drui-ref-swatch--surface{background:var(--drui-surface)}
+
+@media (prefers-reduced-motion:no-preference){
+  .drui-button,.drui-filter{transition:background-color .12s ease,color .12s ease,border-color .12s ease}
+}
