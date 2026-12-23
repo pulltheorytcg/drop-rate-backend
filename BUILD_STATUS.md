@@ -7,6 +7,16 @@
 - **This branch carries PRs #1690 to #1692 unchanged underneath**, so the three switches can merge as one pull request.
 - **Outstanding:** Search and add, the scan sheet (UI-5) and Shop (UI-9) are not restyled. No real-phone check.
 
+
+## 23 December 2026 — Weekly movers can count Cardmarket guide changes (built, OFF)
+
+- **Why:** weekly movers always said "No current values to compare". They count UK-sold values only, and the newest eBay sold-price snapshot in production is dated 1 Nov 2026, so no item qualified. Why eBay sold prices stopped is a separate open fault.
+- **Owner decision (23 Dec):** do both: count Cardmarket guide changes, and get eBay sold prices flowing again.
+- **Change:** `backend/app/inventory_market_movers.py`. With `TCG_WEEKLY_MOVERS_GUIDES_ENABLED=true` an item whose Market Value is a current Cardmarket guide estimate (pricing rule 1) is eligible. It is compared only with an earlier guide for the same reference and quote (the history query already required this) and is marked `GUIDE_ESTIMATE`, never a sold-price movement. Off or unreadable = UK-sold only, as before. No price is chosen, stored or changed; read-only.
+- **Tests:** `tests/test_inventory_market_movers.py` (on, off, unreadable value, stale, wrong state, value mismatch, sold item never borrows a guide), `tests/inventory_market_movers_postgres.py` (real database: guide change shown with the switch, other owner sees nothing, no snapshot written).
+- **Production, read-only check:** 333 held guide series are current; all 333 have a guide 6 to 8 days older and 216 differ. 263 pass the "reference still current" rule.
+- **Not done:** variable not set in Railway; eBay sold-price stoppage not yet diagnosed.
+
 ## 23 December 2026 — UI-6: Selling as one area with three tabs, behind `TCG_UI_SELL_ENABLED` (branch `claude/ui-6-selling`, on top of UI-4; default off; no migration; not deployed, switch not turned on)
 
 - **Owner (23 Dec):** after the collect screens, build UI-6: Sales, Payouts, Settlements and Balance become one Selling area with three tabs, Orders, For sale, Payouts (approved screen `Selling`, PR #1689).
