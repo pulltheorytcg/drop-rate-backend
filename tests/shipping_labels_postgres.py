@@ -91,6 +91,7 @@ class FakeShopify:
         self.results: dict[str, dict] = {}
         self.fulfilments: dict[str, list] = {}
         self.sequence = random.randint(10_000, 900_000) * 1000
+        self.method_name = "Royal Mail Tracked 48"   # what the buyer chose at checkout
 
     def add_order(self, reference: str, lines: dict[str, int], *, country: str = "GB", actions=("SPLIT",)) -> None:
         self.sequence += 1
@@ -122,6 +123,9 @@ class FakeShopify:
         variables = variables or {}
         if "DropRateLabelParcel(" in query:
             return {"order": json.loads(json.dumps(self.orders.get(variables["orderId"])))}
+        if "DropRateLabelBuyerMethod(" in query:
+            return {"node": {"id": variables["id"], "deliveryMethod": {
+                "methodType": "SHIPPING", "presentedName": self.method_name}}}
         if "fulfillmentOrderSplit" in query:
             self.splits += 1
             split = variables["splits"][0]
@@ -684,6 +688,39 @@ async def main():  # noqa: C901, PLR0915 - one linear journey
         responses.append(json.dumps(list(states.values()), default=str))
         assert states[item_a]["state"] == "PRINT" and states[fresh]["state"] == "GET_LABEL"
         assert held not in states and theirs not in states and len(shopify.purchases) == calls
+
+        # --- Buyer's chosen service: no Shopify codes, the buyer's checkout method is bought ---
+        codes = ("TCG_SHOPIFY_LABEL_CARRIER_CODE", "TCG_SHOPIFY_LABEL_TRACKED_SERVICE_CODE",
+                 "TCG_SHOPIFY_LABEL_SPECIAL_DELIVERY_SERVICE_CODE")
+        for name in codes:
+            del os.environ[name]
+        (plain,), _ = await sale([seller_a])
+        bought = len(shopify.purchases)
+        await refused(user_a, plain, "SERVICE_NOT_SET_UP")            # its own switch is off
+        os.environ["TCG_SHOPIFY_LABEL_BUYER_SERVICE_ENABLED"] = "true"
+        shopify.method_name = "Standard"                              # not the required service: refused
+        await refused(user_a, plain, "SERVICE_NOT_SET_UP")
+        shopify.method_name = "Royal Mail Tracked 48 or Special Delivery"   # unclear: refused
+        await refused(user_a, plain, "SERVICE_NOT_SET_UP")
+        assert len(shopify.purchases) == bought
+        assert await db.fetchval("select count(*) from tcg.shipping_label_purchases where $1=any(order_item_ids)",
+                                 plain) == 0
+        shopify.method_name = "Royal Mail Tracked 48"
+        assert (await get(user_a, plain))["state"] == "PRINT"
+        assert "preferredRateSelection" not in shopify.purchases[-1] and len(shopify.purchases) == bought + 1
+        assert (await get(user_a, plain))["state"] == "PRINT" and len(shopify.purchases) == bought + 1   # second tap
+        assert await db.fetchval("select carrier_code||'/'||service_code from tcg.shipping_label_purchases "
+                                 "where $1=any(order_item_ids)", plain) == "BUYER_CHOICE/BUYER_CHOICE"
+        (dear,), _ = await sale([seller_a], price=9000)               # over GBP 75 needs Special Delivery
+        await refused(user_a, dear, "SERVICE_NOT_SET_UP")             # buyer chose Tracked: never bought
+        shopify.method_name = "Royal Mail Special Delivery Guaranteed by 1pm"
+        assert (await get(user_a, dear))["state"] == "PRINT" and len(shopify.purchases) == bought + 2
+        os.environ["TCG_SHOPIFY_LABEL_CARRIER_CODE"] = "royal_mail"   # a half-set code is never mixed with this mode
+        (half,), _ = await sale([seller_a])
+        await refused(user_a, half, "SERVICE_NOT_SET_UP")
+        del os.environ["TCG_SHOPIFY_LABEL_BUYER_SERVICE_ENABLED"]
+        shopify.method_name = "Royal Mail Tracked 48"
+        configure()
 
         # --- Money: the sellers' ledger is untouched ------------------------------------
         assert await db.fetchval("select count(*) from tcg.financial_ledger_entries") == ledger_before

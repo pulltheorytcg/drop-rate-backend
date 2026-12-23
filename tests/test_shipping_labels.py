@@ -10,6 +10,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID, uuid4
 
+import inspect
+
+import os
+
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -99,6 +103,60 @@ def test_service_comes_only_from_the_posting_rule(monkeypatch):
     assert labels.service_selection(TRACKED, settings) == {
         "service": TRACKED, "carrier_code": "royal_mail", "service_code": "tracked_48", "cost_estimate_minor": 500}
     assert labels.service_selection(SPECIAL_DELIVERY, settings)["service_code"] == "special_1pm"
+
+
+# --- Buyer's chosen service (no Shopify codes) --------------------------------------
+FO_GID = "gid://shopify/FulfillmentOrder/77"
+
+
+def _method(name, kind="SHIPPING", gid=FO_GID):
+    return {"id": gid, "deliveryMethod": {"methodType": kind, "presentedName": name}}
+
+
+def test_buyer_service_mode_is_off_by_default_and_never_mixes_with_codes(monkeypatch):
+    for name in list(os.environ):
+        if name.startswith("TCG_SHOPIFY_LABEL"):
+            monkeypatch.delenv(name)
+    assert labels.label_settings().buyer_service_enabled is False
+    assert _refusal(labels.service_selection, TRACKED, labels.label_settings()) == "SERVICE_NOT_SET_UP"
+    monkeypatch.setenv("TCG_SHOPIFY_LABEL_BUYER_SERVICE_ENABLED", "true")
+    assert labels.service_selection(TRACKED, labels.label_settings()) == {
+        "service": TRACKED, "carrier_code": "BUYER_CHOICE", "service_code": "BUYER_CHOICE",
+        "cost_estimate_minor": 500, "buyer_choice": True}
+    monkeypatch.setenv("TCG_SHOPIFY_LABEL_TRACKED_ESTIMATE_MINOR", "abc")       # unreadable estimate refuses
+    assert _refusal(labels.service_selection, TRACKED, labels.label_settings()) == "SERVICE_NOT_SET_UP"
+    monkeypatch.delenv("TCG_SHOPIFY_LABEL_TRACKED_ESTIMATE_MINOR")
+    monkeypatch.setenv("TCG_SHOPIFY_LABEL_CARRIER_CODE", "royal_mail")           # half-set codes refuse
+    assert _refusal(labels.service_selection, TRACKED, labels.label_settings()) == "SERVICE_NOT_SET_UP"
+    settings = _configured(monkeypatch)                                          # full codes win
+    assert "buyer_choice" not in labels.service_selection(TRACKED, settings)
+
+
+@pytest.mark.parametrize("service,name,expected", [
+    (TRACKED, "Royal Mail Tracked 48", True), (TRACKED, "  royal  mail TRACKED 24 ", True),
+    (SPECIAL_DELIVERY, "Royal Mail Special Delivery Guaranteed by 1pm", True),
+    (TRACKED, "Standard", False), (TRACKED, "Tracked", False), (TRACKED, "", False), (TRACKED, None, False),
+    (TRACKED, "Royal Mail Special Delivery", False), (SPECIAL_DELIVERY, "Royal Mail Tracked 48", False),
+    (TRACKED, "Royal Mail Tracked 48 or Special Delivery", False), ("OTHER", "Royal Mail Tracked 48", False),
+])
+def test_the_buyers_method_must_plainly_be_the_required_service(service, name, expected):
+    assert labels.buyer_method_matches(service, _method(name), FO_GID) is expected
+
+
+def test_anything_unclear_about_the_buyers_method_is_refused():
+    for bad in (None, {}, "x", {"id": FO_GID}, {"id": FO_GID, "deliveryMethod": None},
+                _method("Royal Mail Tracked 48", kind="PICK_UP"), _method("Royal Mail Tracked 48", kind="LOCAL"),
+                _method("Royal Mail Tracked 48", gid="gid://shopify/FulfillmentOrder/78")):
+        assert labels.buyer_method_matches(TRACKED, bad, FO_GID) is False
+
+
+def test_the_buyers_method_is_checked_before_anything_is_reserved_or_bought():
+    source = inspect.getsource(labels.get_label)
+    check = source.index("buyer_method_matches(")
+    assert check < source.index("await _reserve(") < source.index("await purchase_confirmed_shopify_label(")
+    assert "deliveryMethod { methodType presentedName }" in labels.BUYER_METHOD_QUERY
+    for private in ("address", "email", "phone", "name\n", "destination"):
+        assert private not in labels.BUYER_METHOD_QUERY.replace("presentedName", "")
 
 
 @pytest.mark.parametrize("missing", ["TCG_SHOPIFY_LABEL_CARRIER_CODE", "TCG_SHOPIFY_LABEL_SPECIAL_DELIVERY_SERVICE_CODE"])

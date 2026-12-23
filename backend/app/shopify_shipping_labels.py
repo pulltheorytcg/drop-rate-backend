@@ -267,6 +267,8 @@ class ConfirmedShipment:
     purchase_journal_reserved: bool
     physical_custody_verified: bool
     package_type: str = "BOX"
+    # True: name no carrier or service, so Shopify buys the delivery method the buyer chose.
+    use_buyer_service: bool = False
 
 
 def build_confirmed_label_input(shipment: ConfirmedShipment) -> dict[str, Any]:
@@ -298,7 +300,8 @@ def build_confirmed_label_input(shipment: ConfirmedShipment) -> dict[str, Any]:
                 raise ValueError("Verified seller ship-from address incomplete")
         if not _COUNTRY_CODE_RE.fullmatch(origin.get("countryCode", "")):
             raise ValueError("Invalid seller ship-from country code")
-    if not _RATE_CODE_RE.fullmatch(shipment.carrier_code) or not _RATE_CODE_RE.fullmatch(shipment.service_code):
+    if shipment.use_buyer_service is not True and (
+            not _RATE_CODE_RE.fullmatch(shipment.carrier_code) or not _RATE_CODE_RE.fullmatch(shipment.service_code)):
         raise ValueError("Verified carrier and service codes required")
     allow = {
         "address1", "address2", "city", "company", "countryCode",
@@ -323,6 +326,9 @@ def build_confirmed_label_input(shipment: ConfirmedShipment) -> dict[str, Any]:
         # Dispatch confirmation and customer notification happen separately.
         "notifyCustomer": False,
     }
+    if shipment.use_buyer_service is True:
+        # No carrier or service is named: Shopify buys the delivery method the buyer chose.
+        del payload["preferredRateSelection"]
     if origin is not None:
         payload["originAddress"] = {k: v.strip() for k, v in origin.items() if k in allow and v}
     return payload

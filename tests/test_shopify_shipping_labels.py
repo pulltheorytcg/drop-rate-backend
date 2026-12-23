@@ -224,6 +224,20 @@ def test_label_purchase_input_refuses_unverified_or_ambiguous_charges(change):
         label.build_confirmed_label_input(confirmed_shipment(**change))
 
 
+def test_buyer_service_names_no_carrier_or_service_and_keeps_every_other_gate():
+    result = label.build_confirmed_label_input(confirmed_shipment(
+        use_buyer_service=True, carrier_code="BUYER_CHOICE", service_code="BUYER_CHOICE"))
+    assert "preferredRateSelection" not in result and result["notifyCustomer"] is False
+    assert result["fulfillmentOrderId"] == FO and result["packageInfo"]["customPackage"]["type"]
+    for change in ({"confirmed_charge_minor": 0}, {"purchase_journal_reserved": False},
+                   {"total_packed_weight_grams": 0}, {"fulfillment_order_gid": "x"}):
+        with pytest.raises(ValueError):
+            label.build_confirmed_label_input(confirmed_shipment(use_buyer_service=True, **change))
+    # Anything but exactly True still needs real codes.
+    with pytest.raises(ValueError):
+        label.build_confirmed_label_input(confirmed_shipment(use_buyer_service="yes", carrier_code="", service_code=""))
+
+
 def test_older_shopify_versions_refused():
     for version in ("2026-01", "2026-04", "invalid", ""):
         with pytest.raises(ValueError):

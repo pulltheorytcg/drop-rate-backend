@@ -1,3 +1,11 @@
+## 23 December 2026 — Postage labels: buy the buyer's chosen service when Shopify's codes are unknown (built, OFF)
+
+- **Why:** the Print label button (built 2 Dec, `TCG_SHOPIFY_LABELS_ENABLED`, off) was blocked on Shopify's carrier and service codes. Shopify publishes no list of them and they cannot be read through the API.
+- **What:** `TCG_SHOPIFY_LABEL_BUYER_SERVICE_ENABLED` (default off). With no codes set, the app names no rate, so Shopify buys the delivery method the buyer chose at checkout. The app first checks that method plainly is the required Royal Mail service (Tracked, or Special Delivery over £75) and refuses otherwise. All other label rules unchanged. No migration.
+- **Files:** `backend/app/shipping_labels.py`, `backend/app/shopify_shipping_labels.py`, tests in `tests/test_shipping_labels.py`, `tests/test_shopify_shipping_labels.py`, `tests/shipping_labels_postgres.py`. Doc: `docs/SHOPIFY_SHIPPING_LABELS_20261202.md`.
+- **Checked live, read-only (23 Dec):** label tables exist in production (0 rows, 0 posting addresses); order #1006's fulfilment order is OPEN, method "Royal Mail Tracked 48", GB.
+- **Not done (each needs the owner's yes):** switching on; the first real paid label; setting `TCG_SHOPIFY_LABEL_DOCUMENT_HOSTS` after it. Not checked: the Drop Rate Shopify app's label scopes; Shopify Shipping terms accepted.
+
 ## 23 December 2026 — Public pages in the light look, behind `TCG_UI_PUBLIC_ENABLED` (built, OFF)
 
 - **Owner request (23 Dec):** landing page (app.droprate.co.uk) and sign-in page to match the new look. The brief had no approved design for these; this applies the approved colours and type to the existing pages.
