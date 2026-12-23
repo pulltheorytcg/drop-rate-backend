@@ -159,3 +159,34 @@ async def test_guide_estimates_are_market_value_but_not_weekly_movers():
     conn = Connection([comparison(method=GUIDE)])
     result = await shared_weekly_movers(conn, [copy], now=NOW)
     assert result["summary"]["status"] == "NO_CURRENT_VALUES" and result["movers"] == [] and not conn.calls
+
+
+@pytest.mark.asyncio
+async def test_guide_estimates_count_as_guide_movers_only_when_the_switch_is_on(monkeypatch):
+    # Owner decision 23 Dec 2026. The row is marked as a guide estimate, never as a sold-price movement.
+    copy = item(reference_value=dict(status="REFERENCE_ESTIMATE", method=GUIDE,
+        snapshot_id=str(SNAPSHOT), market_value_minor=1200, checked_at=CURRENT))
+    conn = Connection([comparison(method=GUIDE)])
+    result = await shared_weekly_movers(conn, [copy], now=NOW, include_guides=True)
+    assert result["summary"]["status"] == "READY" and len(conn.calls) == 1
+    assert [row["comparison_kind"] for row in result["movers"]] == ["GUIDE_ESTIMATE"]
+    assert result["movers"][0]["comparison_label"] == "Guide estimate change"
+    assert result["summary"]["guide_comparison_count"] == 1
+    # A guide value that is not the item's Market Value, is stale, or is in another state still does not count.
+    for change in (dict(market_value_minor=999), dict(checked_at=CURRENT-timedelta(days=30)),
+                   dict(status="STALE"), dict(status="AVAILABLE"), dict(snapshot_id=None)):
+        other = item(reference_value={**copy["reference_value"], **change})
+        quiet = Connection([comparison(method=GUIDE)])
+        assert (await shared_weekly_movers(quiet, [other], now=NOW, include_guides=True))["movers"] == [], change
+    # A sold value never borrows a guide comparison.
+    sold = Connection([comparison(method=GUIDE)])
+    assert (await shared_weekly_movers(sold, [item()], now=NOW, include_guides=True))["movers"] == []
+    # Left unset, the function follows the switch: off unless the variable says true; unreadable counts as off.
+    for value, status in ((None, "NO_CURRENT_VALUES"), ("false", "NO_CURRENT_VALUES"), ("maybe", "NO_CURRENT_VALUES"),
+                          ("true", "READY")):
+        if value is None:
+            monkeypatch.delenv("TCG_WEEKLY_MOVERS_GUIDES_ENABLED", raising=False)
+        else:
+            monkeypatch.setenv("TCG_WEEKLY_MOVERS_GUIDES_ENABLED", value)
+        got = await shared_weekly_movers(Connection([comparison(method=GUIDE)]), [copy], now=NOW)
+        assert got["summary"]["status"] == status, value

@@ -54,7 +54,9 @@ immediately when five matching eBay sales are unavailable. Repeating the same
 guide/physical basis is a no-op. Evidence remains available after the last copy
 is sold because catalogue snapshots have no owner/inventory linkage. Exact
 eBay refresh retains priority and recognizes valid guide snapshots during its
-cleanup pass. Guide values do not create five-sale UK weekly movers.
+cleanup pass. Guide values do not create five-sale UK weekly movers. Owner decision 23 Dec 2026: with
+`TCG_WEEKLY_MOVERS_GUIDES_ENABLED=true` (default off) a guide estimate that is an item's Market Value may appear in
+weekly movers as a guide-estimate change, compared only with an earlier guide for the same reference and quote.
 
 This does not establish Cardmarket mappings for every game. One Piece and
 Pokémon sealed guides continue separately as packaging references. Public
