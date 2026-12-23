@@ -357,5 +357,5 @@ def test_the_shell_script_is_presentation_only():
                       "innerHTML", "document.cookie", "/api/"):
         assert forbidden not in code, forbidden
     assert 'signOut.click()' in code                       # the page's own sign-out, not a second one
-    assert code.count("activateOwnerView(") == 5            # Collection, Scan, Sell, Profile, Search and add
+    assert code.count("activateOwnerView(") == 6            # Collection, Search, Scan, Sell, Profile, Search and add
     assert 'body.dataset.druiShell !== "on"' in code        # does nothing on an unmarked page
