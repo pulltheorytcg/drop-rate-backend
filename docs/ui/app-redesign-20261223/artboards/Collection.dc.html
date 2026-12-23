@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Collection</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
+<style>
+body{margin:0;font-family:Inter,system-ui,sans-serif;color:#071b3f}
+a{color:#1565d8;text-decoration:none}a:hover{color:#0d4fb0}
+button,input{font-family:inherit}button{cursor:pointer}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; background: #f4f7fb; display: flex; flex-direction: column; overflow: hidden">
+<main style="flex: 1; overflow: hidden; padding: 36px 16px 0; display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; align-items: flex-end; justify-content: space-between; flex: none">
+<h1 style="margin: 0; font-size: 30px; line-height: 1.05; font-weight: 800; letter-spacing: -0.04em">Collection<span style="color: #1f7bf2">.</span></h1>
+<span style="font-size: 13px; color: #5a6a82">597 items</span>
+</div>
+<div style="display: flex; gap: 8px; flex: none">
+<label style="flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; height: 48px; box-sizing: border-box; padding: 0 14px; background: #ffffff; border: 1px solid #c9d3e0; border-radius: 10px">
+<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#5a6a82" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4-4"/></svg>
+<input aria-label="Search your collection" placeholder="Search your collection" style="flex: 1; border: 0; outline: 0; font-size: 15px; color: #071b3f; background: transparent; min-width: 0">
+</label>
+<button style="height: 48px; padding: 0 14px; border-radius: 10px; border: 1.5px solid #071b3f; background: #ffffff; color: #071b3f; font-size: 14px; font-weight: 700">Filter</button>
+</div>
+<div style="display: flex; gap: 8px; overflow: hidden; flex: none">
+<button aria-pressed="true" style="height: 44px; padding: 0 16px; border-radius: 999px; border: 0; background: #071b3f; color: #ffffff; font-size: 13px; font-weight: 700; white-space: nowrap">All</button>
+<button style="height: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid #c9d3e0; background: #ffffff; color: #071b3f; font-size: 13px; font-weight: 600; white-space: nowrap">Pokémon</button>
+<button style="height: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid #c9d3e0; background: #ffffff; color: #071b3f; font-size: 13px; font-weight: 600; white-space: nowrap">One Piece</button>
+<button style="height: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid #c9d3e0; background: #ffffff; color: #071b3f; font-size: 13px; font-weight: 600; white-space: nowrap">Graded</button>
+</div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; flex: none">
+<a href="Item.dc.html" style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 10px; display: flex; flex-direction: column; gap: 8px; color: #071b3f">
+<div data-picture-slot style="width: 100%; aspect-ratio: 5 / 6; border-radius: 8px; background: #dfe7f2"></div>
+<div style="display: flex; gap: 6px"><span style="padding: 3px 8px; border-radius: 999px; background: #eef2f6; color: #26364a; font-size: 11px; font-weight: 700">EN</span><span style="padding: 3px 8px; border-radius: 999px; background: #eef2f6; color: #26364a; font-size: 11px; font-weight: 700">Near Mint</span></div>
+<span style="font-size: 14px; font-weight: 700; line-height: 1.25">Umbreon VMAX</span>
+<span style="font-size: 12px; color: #5a6a82">Evolving Skies · 215/203</span>
+<span style="font-size: 16px; font-weight: 800">£825.00</span>
+</a>
+<a href="Item.dc.html" style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 10px; display: flex; flex-direction: column; gap: 8px; color: #071b3f">
+<div data-picture-slot style="width: 100%; aspect-ratio: 5 / 6; border-radius: 8px; background: #dfe7f2"></div>
+<div style="display: flex; gap: 6px"><span style="padding: 3px 8px; border-radius: 999px; background: #eef2f6; color: #26364a; font-size: 11px; font-weight: 700">JP</span><span style="padding: 3px 8px; border-radius: 999px; background: #e3effe; color: #0d4fb0; font-size: 11px; font-weight: 700">For sale</span></div>
+<span style="font-size: 14px; font-weight: 700; line-height: 1.25">Eevee</span>
+<span style="font-size: 12px; color: #5a6a82">Crimson Haze · PSA 10</span>
+<span style="font-size: 16px; font-weight: 800">£61.50</span>
+</a>
+<a href="Item.dc.html" style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 10px; display: flex; flex-direction: column; gap: 8px; color: #071b3f">
+<div data-picture-slot style="width: 100%; aspect-ratio: 5 / 6; border-radius: 8px; background: #dfe7f2"></div>
+<div style="display: flex; gap: 6px"><span style="padding: 3px 8px; border-radius: 999px; background: #eef2f6; color: #26364a; font-size: 11px; font-weight: 700">JP</span></div>
+<span style="font-size: 14px; font-weight: 700; line-height: 1.25">Kaido</span>
+<span style="font-size: 12px; color: #5a6a82">OP17-063 · Alternate Art</span>
+<span style="font-size: 13px; font-weight: 600; color: #5a6a82">No price yet</span>
+</a>
+<a href="Item.dc.html" style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 10px; display: flex; flex-direction: column; gap: 8px; color: #071b3f">
+<div data-picture-slot style="width: 100%; aspect-ratio: 5 / 6; border-radius: 8px; background: #dfe7f2"></div>
+<div style="display: flex; gap: 6px"><span style="padding: 3px 8px; border-radius: 999px; background: #eef2f6; color: #26364a; font-size: 11px; font-weight: 700">EN</span></div>
+<span style="font-size: 14px; font-weight: 700; line-height: 1.25">Monkey.D.Luffy</span>
+<span style="font-size: 12px; color: #5a6a82">Royal Blood · OP10-111</span>
+<span style="font-size: 16px; font-weight: 800">£5.00</span>
+</a>
+</div>
+</main>
+<nav aria-label="Main" style="background: #ffffff; border-top: 1px solid #e2e8f0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); padding: 6px 6px 18px">
+<a href="Main.dc.html" aria-current="page" style="min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11px; font-weight: 700; color: #1565d8"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="4" y="7" width="12" height="13" rx="2"/><path d="M8 4h10a2 2 0 0 1 2 2v11"/></svg>Collection</a>
+<a href="Shop.dc.html" style="min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11px; font-weight: 600; color: #5a6a82"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 8h14l-1 12H6z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg>Shop</a>
+<a href="Scan.dc.html" style="min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11px; font-weight: 600; color: #5a6a82"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M7 12h10"/></svg>Scan</a>
+<a href="Selling.dc.html" style="min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11px; font-weight: 600; color: #5a6a82"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 4h7l9 9-7 7-9-9z"/><circle cx="8.5" cy="8.5" r="1.2"/></svg>Sell</a>
+<a href="#profile" style="min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11px; font-weight: 600; color: #5a6a82"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>Profile</a>
+</nav>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

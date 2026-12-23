@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Buttons, tags and fields</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
+<style>
+body{margin:0;font-family:Inter,system-ui,sans-serif;color:#071b3f}
+button,input{font-family:inherit}
+</style>
+</helmet>
+<div style="width: 990px; height: 800px; box-sizing: border-box; background: #f4f7fb; padding: 36px 40px; display: flex; flex-direction: column; gap: 26px">
+<div style="display: flex; align-items: flex-end; justify-content: space-between">
+<h1 style="margin: 0; font-size: 34px; font-weight: 800; letter-spacing: -0.04em">One style set<span style="color: #1f7bf2">.</span></h1>
+<p style="margin: 0; font-size: 14px; color: #5a6a82">Replaces 34 button styles and 84 tag styles in today's app</p>
+</div>
+<section style="display: flex; flex-direction: column; gap: 10px">
+<h2 style="margin: 0; font-size: 13px; font-weight: 700; letter-spacing: 0.08em; color: #5a6a82">COLOURS FROM THE STORE</h2>
+<div style="display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px">
+<div style="display: flex; flex-direction: column; gap: 6px"><div style="height: 52px; border-radius: 10px; background: #071b3f"></div><span style="font-size: 12px; font-weight: 600">Ink</span></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><div style="height: 52px; border-radius: 10px; background: #1565d8"></div><span style="font-size: 12px; font-weight: 600">Action blue</span></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><div style="height: 52px; border-radius: 10px; background: #1f7bf2"></div><span style="font-size: 12px; font-weight: 600">Brand blue</span></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><div style="height: 52px; border-radius: 10px; background: #28d7eb"></div><span style="font-size: 12px; font-weight: 600">Cyan accent</span></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><div style="height: 52px; border-radius: 10px; background: #5a6a82"></div><span style="font-size: 12px; font-weight: 600">Muted text</span></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><div style="height: 52px; border-radius: 10px; background: #e2e8f0; border: 1px solid #c9d3e0"></div><span style="font-size: 12px; font-weight: 600">Line</span></div>
+<div style="display: flex; flex-direction: column; gap: 6px"><div style="height: 52px; border-radius: 10px; background: #ffffff; border: 1px solid #c9d3e0"></div><span style="font-size: 12px; font-weight: 600">Surface</span></div>
+</div>
+</section>
+<section style="display: flex; flex-direction: column; gap: 10px">
+<h2 style="margin: 0; font-size: 13px; font-weight: 700; letter-spacing: 0.08em; color: #5a6a82">4 BUTTONS</h2>
+<div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 18px">
+<div style="display: flex; flex-direction: column; gap: 8px"><button style="height: 52px; border-radius: 10px; border: 0; background: #1565d8; color: #ffffff; font-size: 15px; font-weight: 700">Add to collection</button><span style="font-size: 12px; color: #5a6a82"><b style="color: #071b3f">Main.</b> One per screen.</span></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><button style="height: 52px; border-radius: 10px; border: 1.5px solid #071b3f; background: #ffffff; color: #071b3f; font-size: 15px; font-weight: 700">Scan again</button><span style="font-size: 12px; color: #5a6a82"><b style="color: #071b3f">Second.</b> Other choices.</span></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><button style="height: 52px; border-radius: 10px; border: 0; background: transparent; color: #1565d8; font-size: 15px; font-weight: 600">View all</button><span style="font-size: 12px; color: #5a6a82"><b style="color: #071b3f">Quiet.</b> Links and minor actions.</span></div>
+<div style="display: flex; flex-direction: column; gap: 8px"><button style="height: 52px; border-radius: 10px; border: 1.5px solid #b3261e; background: #ffffff; color: #b3261e; font-size: 15px; font-weight: 700">Remove</button><span style="font-size: 12px; color: #5a6a82"><b style="color: #071b3f">Danger.</b> Deleting only.</span></div>
+</div>
+</section>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px">
+<section style="display: flex; flex-direction: column; gap: 10px">
+<h2 style="margin: 0; font-size: 13px; font-weight: 700; letter-spacing: 0.08em; color: #5a6a82">5 TAGS</h2>
+<div style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 8px 18px; display: flex; flex-direction: column">
+<div style="display: flex; align-items: center; gap: 12px; padding: 10px 0"><span style="width: 118px"><span style="padding: 4px 10px; border-radius: 999px; background: #eef2f6; color: #26364a; font-size: 12px; font-weight: 700">Near Mint</span></span><span style="font-size: 13px; color: #5a6a82">Detail: language, condition, grade</span></div>
+<div style="display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid #e2e8f0"><span style="width: 118px"><span style="padding: 4px 10px; border-radius: 999px; background: #e3effe; color: #0d4fb0; font-size: 12px; font-weight: 700">For sale</span></span><span style="font-size: 13px; color: #5a6a82">Info: a state, nothing to do</span></div>
+<div style="display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid #e2e8f0"><span style="width: 118px"><span style="padding: 4px 10px; border-radius: 999px; background: #e2f5e8; color: #14602f; font-size: 12px; font-weight: 700">Posted</span></span><span style="font-size: 13px; color: #5a6a82">Done: finished or confirmed</span></div>
+<div style="display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid #e2e8f0"><span style="width: 118px"><span style="padding: 4px 10px; border-radius: 999px; background: #fff3d6; color: #7a4b00; font-size: 12px; font-weight: 700">To post</span></span><span style="font-size: 13px; color: #5a6a82">Needs you: an action is waiting</span></div>
+<div style="display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid #e2e8f0"><span style="width: 118px"><span style="padding: 4px 10px; border-radius: 999px; background: #fde7e5; color: #8c1d18; font-size: 12px; font-weight: 700">Problem</span></span><span style="font-size: 13px; color: #5a6a82">Problem: something failed</span></div>
+</div>
+</section>
+<section style="display: flex; flex-direction: column; gap: 10px">
+<h2 style="margin: 0; font-size: 13px; font-weight: 700; letter-spacing: 0.08em; color: #5a6a82">FIELDS, FILTERS AND VALUES</h2>
+<div style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 18px; display: flex; flex-direction: column; gap: 16px">
+<label style="display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 600">Selling price<input value="£825.00" style="height: 48px; padding: 0 14px; border: 1px solid #c9d3e0; border-radius: 10px; font-size: 15px; color: #071b3f"></label>
+<div style="display: flex; gap: 8px"><button aria-pressed="true" style="height: 44px; padding: 0 16px; border-radius: 999px; border: 0; background: #071b3f; color: #ffffff; font-size: 13px; font-weight: 700">All</button><button style="height: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid #c9d3e0; background: #ffffff; color: #071b3f; font-size: 13px; font-weight: 600">Pokémon</button><button style="height: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid #c9d3e0; background: #ffffff; color: #071b3f; font-size: 13px; font-weight: 600">Graded</button></div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px">
+<div style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 22px; font-weight: 800">£825.00</span><span style="font-size: 12px; color: #5a6a82">A value, with source and date</span></div>
+<div style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 15px; font-weight: 600; color: #5a6a82; padding: 5px 0">No price yet</span><span style="font-size: 12px; color: #5a6a82">Missing is never shown as £0</span></div>
+</div>
+</div>
+</section>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":990,"height":800}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

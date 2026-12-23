@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Scan result</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
+<style>
+body{margin:0;font-family:Inter,system-ui,sans-serif;color:#071b3f}
+a{color:#1565d8;text-decoration:none}a:hover{color:#0d4fb0}
+button,input{font-family:inherit}button{cursor:pointer}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; background: #f4f7fb; display: flex; flex-direction: column; overflow: hidden">
+<main style="flex: 1; overflow: hidden; display: flex; flex-direction: column; background: #071b3f; position: relative">
+<div style="flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 12px">
+<div style="width: 110px; height: 150px; border-radius: 10px; border: 2px solid #9bc6ff; background: #13223b; display: flex; align-items: center; justify-content: center; color: #b4c4d9; font-size: 12px; font-weight: 600">Camera view</div>
+</div>
+<section aria-label="Scan result" style="flex: none; background: #ffffff; border-radius: 20px 20px 0 0; padding: 10px 16px 14px; display: flex; flex-direction: column; gap: 12px">
+<div style="width: 40px; height: 4px; border-radius: 999px; background: #c9d3e0; align-self: center"></div>
+<div style="display: flex; align-items: center; justify-content: space-between">
+<h1 style="margin: 0; font-size: 20px; font-weight: 800; letter-spacing: -0.02em">Is this your card?</h1>
+<span style="padding: 4px 10px; border-radius: 999px; background: #fff3d6; color: #7a4b00; font-size: 12px; font-weight: 700">Check the number</span>
+</div>
+<div style="display: flex; gap: 12px; align-items: center">
+<div data-picture-slot style="width: 72px; height: 100px; border-radius: 7px; background: #dfe7f2; flex: none"></div>
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px">
+<span style="font-size: 17px; font-weight: 800">Kaido</span>
+<span style="font-size: 13px; color: #5a6a82">OP17-063 · Japanese</span>
+<span style="font-size: 13px; color: #5a6a82">Market value: no price yet</span>
+</div>
+</div>
+<div style="display: flex; flex-direction: column; gap: 8px">
+<span style="font-size: 13px; font-weight: 700">3 versions share this number. Pick yours.</span>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px">
+<button aria-pressed="false" style="padding: 6px; border-radius: 10px; border: 1px solid #c9d3e0; background: #ffffff; display: flex; flex-direction: column; gap: 6px; align-items: center; color: #071b3f"><div style="width: 100%; aspect-ratio: 1 / 1; border-radius: 6px; background: #dfe7f2"></div><span style="font-size: 12px; font-weight: 600">Standard</span></button>
+<button aria-pressed="true" style="padding: 6px; border-radius: 10px; border: 2px solid #1565d8; background: #e3effe; display: flex; flex-direction: column; gap: 6px; align-items: center; color: #071b3f"><div style="width: 100%; aspect-ratio: 1 / 1; border-radius: 6px; background: #dfe7f2"></div><span style="font-size: 12px; font-weight: 700">Alternate Art</span></button>
+<button aria-pressed="false" style="padding: 6px; border-radius: 10px; border: 1px solid #c9d3e0; background: #ffffff; display: flex; flex-direction: column; gap: 6px; align-items: center; color: #071b3f"><div style="width: 100%; aspect-ratio: 1 / 1; border-radius: 6px; background: #dfe7f2"></div><span style="font-size: 12px; font-weight: 600">Parallel</span></button>
+</div>
+</div>
+<button style="height: 52px; border-radius: 10px; border: 0; background: #1565d8; color: #ffffff; font-size: 15px; font-weight: 700">Add to collection</button>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px">
+<button style="height: 48px; border-radius: 10px; border: 1.5px solid #071b3f; background: #ffffff; color: #071b3f; font-size: 14px; font-weight: 700">Scan again</button>
+<button style="height: 48px; border-radius: 10px; border: 1.5px solid #071b3f; background: #ffffff; color: #071b3f; font-size: 14px; font-weight: 700">Not my card</button>
+</div>
+</section>
+</main>
+<nav aria-label="Main" style="background: #ffffff; border-top: 1px solid #e2e8f0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); padding: 6px 6px 18px">
+<a href="Main.dc.html" style="min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11px; font-weight: 600; color: #5a6a82"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="4" y="7" width="12" height="13" rx="2"/><path d="M8 4h10a2 2 0 0 1 2 2v11"/></svg>Collection</a>
+<a href="Shop.dc.html" style="min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11px; font-weight: 600; color: #5a6a82"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 8h14l-1 12H6z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg>Shop</a>
+<a href="Scan.dc.html" aria-current="page" style="min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11px; font-weight: 700; color: #1565d8"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M7 12h10"/></svg>Scan</a>
+<a href="Selling.dc.html" style="min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11px; font-weight: 600; color: #5a6a82"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 4h7l9 9-7 7-9-9z"/><circle cx="8.5" cy="8.5" r="1.2"/></svg>Sell</a>
+<a href="#profile" style="min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11px; font-weight: 600; color: #5a6a82"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>Profile</a>
+</nav>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
