@@ -82,8 +82,27 @@
       if (pill.dataset.druiSellState !== state) pill.dataset.druiSellState = state;
     }
   };
-  new MutationObserver(labelOrders).observe(orders, {childList: true, subtree: true});
-  labelOrders();
+  // Plain words on the Orders screen (owner, 23 Dec: simple, easy to find what a seller needs).
+  // Only labels change: each button still does what the page wired it to do.
+  const ROUTINE_NOTE = "Each sold card below says what to do next.";
+  const plainWords = () => {
+    for (const button of orders.querySelectorAll(".owner-dispatch-fulfill")) {
+      if (button.textContent === "Fulfill") button.textContent = "Post this order";
+    }
+    // The routine line says nothing a seller needs; anything else in that slot (an error, a hold) stays.
+    const note = document.getElementById("owner-dispatch-message");
+    if (note) {
+      const routine = note.textContent.trim() === ROUTINE_NOTE;
+      if (note.dataset.druiSellRoutine !== String(routine)) note.dataset.druiSellRoutine = String(routine);
+    }
+  };
+  const heading = document.getElementById("owner-dispatch-heading");
+  if (heading && heading.firstChild?.nodeType === Node.TEXT_NODE && heading.firstChild.textContent.trim() === "To prepare") {
+    heading.firstChild.textContent = "To post ";
+  }
+  const refresh = () => { labelOrders(); plainWords(); };
+  new MutationObserver(refresh).observe(orders, {childList: true, subtree: true, characterData: true});
+  refresh();
   document.addEventListener("owner-view-changed", event => sync(event.detail?.view));
   sync(document.querySelector("[data-owner-view-panel]:not(.hidden)")?.dataset.ownerViewPanel);
 

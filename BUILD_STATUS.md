@@ -1,3 +1,12 @@
+## 23 December 2026 — Selling screens simplified on top of UI-6 (branch `claude/app-rework-simplify`; behind `TCG_UI_SELL_ENABLED`, default off)
+
+- **Owner (23 Dec, morning):** the Claude Code session's screens did not read as the approved design; finish it. Reviewed PRs #1690, #1691 and #1692: the shell and collect screens match the design; the selling screens had the right tabs but kept the old interiors (small capital labels, lines repeating the heading, grids of boxes showing a dash, the proceeds figures twice).
+- **Changed, under the sell switch only (`drui-sell.css`, `drui-sell.js`):** the small capital labels and repeated description lines give way; each totals grid becomes one card of rows (label left, figure right); "To prepare" reads "To post"; the order button reads "Post this order" (same action as "Fulfill"); the routine line "Each sold card below says what to do next." is hidden while any other message in that slot still shows; Previous/Next show only when there is another page; For sale no longer repeats the proceeds figures that Payouts shows.
+- **Not changed:** no request, figure, rule or route. Nothing is removed from the page; with the switch off the app is exactly as before.
+- **Looked at:** `tests/ui/drui-sell-browser.py`, `drui-shell-browser.py` and `drui-collect-browser.py` fixture parts at 390 px and 1,440 px in headless Chrome: no failures (contrast, sideways scroll, one main button, 44 px controls). Picture: `docs/ui/app-redesign-20261223/before-after-phone-390.png`. The real-app parts and the pytest and jsdom suites were not run locally; CI runs them.
+- **This branch carries PRs #1690 to #1692 unchanged underneath**, so the three switches can merge as one pull request.
+- **Outstanding:** Search and add, the scan sheet (UI-5) and Shop (UI-9) are not restyled. No real-phone check.
+
 ## 23 December 2026 — UI-6: Selling as one area with three tabs, behind `TCG_UI_SELL_ENABLED` (branch `claude/ui-6-selling`, on top of UI-4; default off; no migration; not deployed, switch not turned on)
 
 - **Owner (23 Dec):** after the collect screens, build UI-6: Sales, Payouts, Settlements and Balance become one Selling area with three tabs, Orders, For sale, Payouts (approved screen `Selling`, PR #1689).
