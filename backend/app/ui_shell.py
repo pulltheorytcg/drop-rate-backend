@@ -22,14 +22,17 @@ _COLLECT_SCRIPT = '<script src="/assets/drui-collect.js" defer></script>'
 # UI-6 (selling), behind TCG_UI_SELL_ENABLED. Only ever added on top of the shell.
 _SELL_STYLE = '<link rel="stylesheet" href="/assets/drui-sell.css">'
 _SELL_SCRIPT = '<script src="/assets/drui-sell.js" defer></script>'
+# UI-9 (Shop), behind TCG_UI_SHOP_ENABLED. Only ever added on top of the shell.
+_SHOP_STYLE = '<link rel="stylesheet" href="/assets/drui-shop.css">'
+_SHOP_SCRIPT = '<script src="/assets/drui-shop.js" defer></script>'
 
 
 def stamp_shell(html: str, *, enabled: bool, shop: bool = False, collect: bool = False,
                 sell: bool = False) -> str:
     """Return the page with the light shell switched on, or unchanged.
 
-    ``shop`` adds the marker the bar reads to draw Shop. Nothing passes it yet: it belongs to
-    UI-9's own switch. A page that does not have each expected anchor exactly once is returned
+    ``shop`` (UI-9) adds the marker the bar reads to draw Shop, plus the Shop's stylesheet and
+    script. It needs the shell. A page that does not have each expected anchor exactly once is returned
     unchanged rather than half-stamped.
 
     ``collect`` (UI-4) adds the collect screens' marker, stylesheet and script. It needs the shell:
@@ -43,8 +46,10 @@ def stamp_shell(html: str, *, enabled: bool, shop: bool = False, collect: bool =
     marker = ('<body data-drui-shell="on" ' + ('data-drui-shop="on" ' if shop else "")
               + ('data-drui-collect="on" ' if collect else "")
               + ('data-drui-sell="on" ' if sell else "") + 'class="')
-    styles = _STYLES + (_COLLECT_STYLE if collect else "") + (_SELL_STYLE if sell else "")
-    scripts = _SCRIPT + (_COLLECT_SCRIPT if collect else "") + (_SELL_SCRIPT if sell else "")
+    styles = (_STYLES + (_COLLECT_STYLE if collect else "") + (_SELL_STYLE if sell else "")
+              + (_SHOP_STYLE if shop else ""))
+    scripts = (_SCRIPT + (_COLLECT_SCRIPT if collect else "") + (_SELL_SCRIPT if sell else "")
+               + (_SHOP_SCRIPT if shop else ""))
     return (html.replace(_BODY, marker)
                 .replace("</head>", styles + "</head>")
                 .replace("</body>", scripts + "</body>"))

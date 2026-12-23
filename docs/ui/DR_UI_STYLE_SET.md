@@ -46,3 +46,7 @@ is temporary and defines no button or tag: the screens use `drui-button--main`, 
 `aria-selected="true"`. Each tab is at least 44 px tall. Selling uses it for Orders, For sale and Payouts
 (`drui-sell.js`, behind `TCG_UI_SELL_ENABLED`). Do not use tabs for filters: those are `drui-filter`.
 `drui-sell.css`, like `drui-shell.css` and `drui-collect.css`, is temporary and defines no button or tag.
+
+## Shop (UI-9)
+
+`drui-shop.css` is layout only, scoped to `#owner-view-shop` under the ready mark. Cards are `drui-card`, facts are `drui-tag--detail`, filters are `drui-filter`, Add is `drui-button--second` (pressed = in the basket), Checkout is `drui-button--main drui-button--wide`.

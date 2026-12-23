@@ -1,3 +1,14 @@
+## 23 December 2026 — UI-9: the in-app Shop, behind `TCG_UI_SHOP_ENABLED` (built, OFF)
+
+- **Owner go-ahead (23 Dec):** a built-in Shop in the app, connected to Shopify.
+- **What it is:** Shop on the bar (Collection / Shop / Search / Scan / Sell / Profile). Lists the store's in-stock items with search and filters; Add builds a basket (up to 20); Checkout hands over to Shopify's own checkout.
+- **How listings are read:** `backend/app/ui_shop.py` reads the store's public product list (`<store>/products.json`) server side, kept 5 minutes. No Shopify key, nothing written to Shopify. Only single-variant, in-stock, priced products are listed.
+- **How checkout is made:** a Shopify cart link (`<store>/cart/<variant>:1,...`). No payment detail, address or order exists in the app; no new order path. Before the link is given the list is read again (at most 30 seconds old) and a sold item is refused and removed from the basket. The page opens only the store's own cart address.
+- **Fails closed:** store unreachable or unreadable = message, no list, no checkout link. Switch off = routes answer 404 and the page is unchanged.
+- **Tests:** `tests/test_ui_shop.py`, `tests/ui/drui-shop.cjs` (8 checks). Pictures: `docs/ui/app-redesign-20261223/ui-9-shop-phone-390.png`, `ui-9-shop-desktop.png` (real store products; the first card is an example).
+- **Checked live, read-only:** the store list returns 489 in-stock items through this code.
+- **Not done:** no test purchase (the brief's acceptance asks for one: it spends money and is the owner's to make); variable not set in Railway; nothing tells the buyer which account bought, so an order is matched by the email typed at Shopify's checkout, as on the website.
+
 ## 23 December 2026 — Orders screen tidied (behind `TCG_UI_SELL_ENABLED`)
 
 - **Why (owner's phone check):** the order cards looked messy: two blue buttons, a long stock code, technical notes.
