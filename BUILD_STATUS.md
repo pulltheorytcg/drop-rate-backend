@@ -11,6 +11,14 @@
 - **Unchanged:** every screen, route, rule and piece of data. Nothing uses the new classes yet.
 - **Not done:** moving any screen onto the style set. The account and admin separation stays with Plan 32 (PR #1669); this is only the shared look.
 - **Docs:** `docs/ui/DR_UI_STYLE_SET.md`.
+## 23 December 2026 — iPhone home screen shows the Drop Rate logo, not a letter "D" (branch `claude/iphone-home-screen-icon`; no migration, no switch)
+
+- **Owner (23 Dec, with a screenshot of his iPhone):** Drop Rate was added to the Home Screen from Safari and shows a plain "D" tile; make it show the logo like a real app.
+- **Fault:** no page had an `apple-touch-icon` link. Safari's "Add to Home Screen" does not read the web manifest's icons, so iOS drew a letter tile. The manifest icons (192 and 512) were already correct and are unchanged.
+- **Fix:** `brand-assets/apple-touch-icon.png`, 180 x 180, no transparency, made from the existing `app-icon-512.png` cropped closer so the logo fills the tile. Linked from `index.html`, `owner.html`, `owner-join.html`, `join.html`, `storage-notice.html` and `seller-hub-launch.html`, with `apple-mobile-web-app-title` "Drop Rate".
+- **Tests:** `tests/test_home_screen_icon.py` (every page names it once; 180 square, opaque, brand navy corners). Passes locally with the static text and inline-style checks. Full pytest suite not run locally; it runs in CI.
+- **Not verified:** on a real iPhone. iOS keeps the icon it took when the shortcut was made, so after deploy the owner must remove the Home Screen icon and add it again from Safari.
+- **Unchanged:** every screen, route, rule and piece of data.
 
 ## 20 December 2026 — Scan versions: every version of the suggested number is offered, with bigger pictures (branch `claude/cool-davinci-te9axd`; no migration, no switch)
 
