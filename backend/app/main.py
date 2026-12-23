@@ -13,7 +13,8 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from .api import router
 from .asset_versions import VersionedHTMLResponse as HTMLResponse  # /assets links get content fingerprints
-from .ui_shell import stamp_shell
+from .ui_shell import stamp_public, stamp_shell
+from .settings import _failsafe_boolean
 from .asset_versions import VersionedStaticFiles, asset_cache_control
 from .http_compression import CompressTextMiddleware
 from .static_types import register_static_types
@@ -190,6 +191,11 @@ def _valid_request_id(value: str | None) -> str:
         except ValueError:
             pass
     return str(uuid4())
+
+
+def _ui_public_enabled() -> bool:
+    """The public pages in the light look (TCG_UI_PUBLIC_ENABLED, default off)."""
+    return _failsafe_boolean("TCG_UI_PUBLIC_ENABLED", False)
 
 
 def _dashboard_html() -> str:
@@ -669,8 +675,9 @@ def create_app() -> FastAPI:
     @app.get("/", include_in_schema=False)
     async def dashboard(request: Request) -> HTMLResponse:
         if request.url.hostname == "app.droprate.co.uk" and request.url.path == "/":
-            return HTMLResponse((STATIC_DIR / "seller-hub-launch.html").read_text(encoding="utf-8"))
-        return HTMLResponse(_dashboard_html())
+            return HTMLResponse(stamp_public((STATIC_DIR / "seller-hub-launch.html").read_text(encoding="utf-8"),
+                                             enabled=_ui_public_enabled(), kind="landing"))
+        return HTMLResponse(stamp_public(_dashboard_html(), enabled=_ui_public_enabled(), kind="auth"))
 
     @app.api_route("/riot.txt", methods=["GET", "HEAD"], include_in_schema=False)
     async def riot_domain_verification() -> FileResponse:
@@ -679,7 +686,8 @@ def create_app() -> FastAPI:
 
     @app.get("/seller-hub", include_in_schema=False)
     async def seller_hub_launch() -> HTMLResponse:
-        return HTMLResponse((STATIC_DIR / "seller-hub-launch.html").read_text(encoding="utf-8"))
+        return HTMLResponse(stamp_public((STATIC_DIR / "seller-hub-launch.html").read_text(encoding="utf-8"),
+                                             enabled=_ui_public_enabled(), kind="landing"))
 
     @app.get("/founders", include_in_schema=False)
     async def founder_operations() -> HTMLResponse:
@@ -707,7 +715,8 @@ def create_app() -> FastAPI:
 
     @app.get("/owner/join", include_in_schema=False)
     async def owner_join() -> HTMLResponse:
-        return HTMLResponse((STATIC_DIR / "owner-join.html").read_text(encoding="utf-8"))
+        return HTMLResponse(stamp_public((STATIC_DIR / "owner-join.html").read_text(encoding="utf-8"),
+                                         enabled=_ui_public_enabled(), kind="auth"))
 
     @app.get("/storage-notice", include_in_schema=False)
     async def storage_notice() -> HTMLResponse:

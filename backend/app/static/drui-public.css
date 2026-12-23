@@ -1,0 +1,80 @@
+/* The public pages in the light look, behind TCG_UI_PUBLIC_ENABLED (default off):
+   the landing page (seller-hub-launch.html), sign in (#auth-view on /app) and create account
+   (#auth-view on /owner/join). Colour and type only: no markup, wording, link or form changes.
+   Colours come from dr-ui.css tokens. Photo tiles, the slab cards, the auction preview and
+   the app-store badges keep their own dark artwork. */
+
+/* ---- Landing page ---- */
+body[data-drui-public="on"].drui-public-landing{--navy:var(--drui-bg);--navy-deep:var(--drui-bg);--panel:var(--drui-surface);--line:var(--drui-line);--white:var(--drui-ink);--muted:var(--drui-muted);--cyan:var(--drui-action);--gold:var(--drui-muted);--orange:var(--drui-brand-blue);background:var(--drui-bg);color:var(--drui-ink);font-family:var(--drui-font);color-scheme:light}
+body[data-drui-public="on"].drui-public-landing::before{background:none}
+body[data-drui-public="on"].drui-public-landing .topbar{border-bottom-color:var(--drui-line)}
+body[data-drui-public="on"].drui-public-landing .topnav>a:not(.nav-register){color:var(--drui-ink-soft)}
+body[data-drui-public="on"].drui-public-landing .nav-register,body[data-drui-public="on"].drui-public-landing .button-primary{background:var(--drui-action);border-color:var(--drui-action);color:#ffffff;box-shadow:none}
+body[data-drui-public="on"].drui-public-landing .nav-register:hover,body[data-drui-public="on"].drui-public-landing .button-primary:hover{background:var(--drui-action-hover);border-color:var(--drui-action-hover);box-shadow:none}
+body[data-drui-public="on"].drui-public-landing .button-outline{background:var(--drui-surface);border-color:var(--drui-field-line);color:var(--drui-ink)}
+body[data-drui-public="on"].drui-public-landing .button-outline:hover{background:var(--drui-surface);border-color:var(--drui-ink)}
+body[data-drui-public="on"].drui-public-landing .launch-pill{background:var(--drui-tag-info-bg);border-color:var(--drui-tag-info-bg);color:var(--drui-tag-info-ink)}
+body[data-drui-public="on"].drui-public-landing .pill-divider{color:var(--drui-muted)}
+body[data-drui-public="on"].drui-public-landing .pulse{box-shadow:none}
+body[data-drui-public="on"].drui-public-landing .hero h1 span{background:none;color:var(--drui-brand-blue);-webkit-text-fill-color:currentColor}
+body[data-drui-public="on"].drui-public-landing .hero-lede,body[data-drui-public="on"].drui-public-landing .hero-disclaimer,body[data-drui-public="on"].drui-public-landing .world-tags span,body[data-drui-public="on"].drui-public-landing .grail-kicker,body[data-drui-public="on"].drui-public-landing .grail-note,body[data-drui-public="on"].drui-public-landing .collection-photo-note,body[data-drui-public="on"].drui-public-landing .collection-mobile-disclosure,body[data-drui-public="on"].drui-public-landing .collection-photo-credits-mobile,body[data-drui-public="on"].drui-public-landing .mobile-swipe-hint,body[data-drui-public="on"].drui-public-landing .footer p span{color:var(--drui-muted)}
+body[data-drui-public="on"].drui-public-landing .collection-photo-note a,body[data-drui-public="on"].drui-public-landing .collection-photo-credits-mobile a,body[data-drui-public="on"].drui-public-landing .collection-photo-credits-mobile summary,body[data-drui-public="on"].drui-public-landing .footer>div>a{color:var(--drui-action)}
+body[data-drui-public="on"].drui-public-landing .hero-art-glow,body[data-drui-public="on"].drui-public-landing .art-grid{display:none}
+body[data-drui-public="on"].drui-public-landing .seller-hub-mark{filter:none}
+body[data-drui-public="on"].drui-public-landing .grail-card{box-shadow:0 14px 30px rgba(7,27,63,.18)}
+body[data-drui-public="on"].drui-public-landing .grail-card-centre{box-shadow:0 18px 36px rgba(7,27,63,.22)}
+body[data-drui-public="on"].drui-public-landing .ticker{background:var(--drui-surface);border-block-color:var(--drui-line)}
+body[data-drui-public="on"].drui-public-landing .ticker-track{color:var(--drui-ink-soft)}
+body[data-drui-public="on"].drui-public-landing .section-heading h2 span,body[data-drui-public="on"].drui-public-landing .process-heading h2 span{color:var(--drui-brand-blue)}
+body[data-drui-public="on"].drui-public-landing .feature-card,body[data-drui-public="on"].drui-public-landing .feature-card-wide,body[data-drui-public="on"].drui-public-landing .feature-card-auction{background:var(--drui-surface);border-color:var(--drui-line)}
+body[data-drui-public="on"].drui-public-landing .feature-card:hover{border-color:var(--drui-field-line);box-shadow:none}
+body[data-drui-public="on"].drui-public-landing .feature-card strong{color:var(--drui-ink)}
+body[data-drui-public="on"].drui-public-landing .feature-card p{color:var(--drui-muted)}
+body[data-drui-public="on"].drui-public-landing .feature-badge{background:var(--drui-tag-detail-bg);border-color:var(--drui-tag-detail-bg);color:var(--drui-tag-detail-ink)}
+body[data-drui-public="on"].drui-public-landing .auction-feature-copy .feature-glyph{color:var(--drui-brand-blue)}
+body[data-drui-public="on"].drui-public-landing .process-section{background:var(--drui-surface);border-block-color:var(--drui-line)}
+body[data-drui-public="on"].drui-public-landing .process-steps li{border-bottom-color:var(--drui-line)}
+body[data-drui-public="on"].drui-public-landing .signup-panel{background:var(--drui-surface);border:1px solid var(--drui-line);color:var(--drui-ink);box-shadow:none}
+body[data-drui-public="on"].drui-public-landing .signup-intro .eyebrow,body[data-drui-public="on"].drui-public-landing .signup-intro>p:not(.eyebrow){color:var(--drui-muted)}
+body[data-drui-public="on"].drui-public-landing .signup-intro h2 span{color:var(--drui-brand-blue)}
+body[data-drui-public="on"].drui-public-landing .signup-star{display:none}
+body[data-drui-public="on"].drui-public-landing .signup-form-wrap{background:var(--drui-bg);color:var(--drui-ink)}
+body[data-drui-public="on"].drui-public-landing #seller-hub-waitlist-form>label>span,body[data-drui-public="on"].drui-public-landing .consent-choice span,body[data-drui-public="on"].drui-public-landing .fine-print,body[data-drui-public="on"].drui-public-landing .existing-account p{color:var(--drui-muted)}
+body[data-drui-public="on"].drui-public-landing #seller-hub-waitlist-form>label>strong{color:var(--drui-danger)}
+body[data-drui-public="on"].drui-public-landing #seller-hub-waitlist-form input:not([type=checkbox]),body[data-drui-public="on"].drui-public-landing #seller-hub-waitlist-form select{background:var(--drui-surface);color:var(--drui-ink);border-color:var(--drui-field-line)}
+body[data-drui-public="on"].drui-public-landing #seller-hub-waitlist-form input::placeholder{color:var(--drui-muted)}
+body[data-drui-public="on"].drui-public-landing .fine-print a{color:var(--drui-action)}
+body[data-drui-public="on"].drui-public-landing .form-message.error{color:var(--drui-danger)}
+body[data-drui-public="on"].drui-public-landing .form-message.success{color:var(--drui-tag-done-ink)}
+body[data-drui-public="on"].drui-public-landing .existing-account,body[data-drui-public="on"].drui-public-landing .footer{border-top-color:var(--drui-line)}
+body[data-drui-public="on"].drui-public-landing .collection-tile,body[data-drui-public="on"].drui-public-landing .auction-preview{--cyan:var(--drui-cyan);--muted:var(--drui-line)}
+body[data-drui-public="on"].drui-public-landing .grail-kicker,body[data-drui-public="on"].drui-public-landing .grail-note{background:none;text-shadow:none}
+body[data-drui-public="on"].drui-public-landing .grail-kicker span,body[data-drui-public="on"].drui-public-landing .grail-note span{color:var(--drui-action)}
+
+/* ---- Sign in and create account ---- */
+body[data-drui-public="on"].drui-public-auth:has(#auth-view:not(.hidden)){background:var(--drui-bg)!important;color:var(--drui-ink)!important;font-family:var(--drui-font)!important}
+body[data-drui-public="on"].drui-public-auth:has(#auth-view:not(.hidden)) .ambient{display:none!important}
+body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view{background:var(--drui-bg)!important;color:var(--drui-ink)!important}
+body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .brand-panel,body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .auth-panel{background:none!important;border-color:var(--drui-line)!important}
+body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view h1,body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view h2,body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view label,body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view strong{color:var(--drui-ink)!important}
+body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view h1 em{color:var(--drui-brand-blue)!important;background:none!important;-webkit-text-fill-color:currentColor!important}
+body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .eyebrow,body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .lead,body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .muted,body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .premium-auth-product,body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .collector-create,body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .owner-entry-hint,body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .device-storage-choice,body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .owner-onboarding-ack span{color:var(--drui-muted)!important}
+body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .collector-auth-games span{background:var(--drui-tag-detail-bg)!important;border-color:var(--drui-tag-detail-bg)!important;color:var(--drui-tag-detail-ink)!important}
+body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .auth-card{padding:24px!important;border-radius:var(--drui-radius-card)!important;background:var(--drui-surface)!important;border:1px solid var(--drui-line)!important;box-shadow:none!important;color:var(--drui-ink)!important}
+body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view input:not([type=checkbox]),body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view select{background:var(--drui-surface)!important;border:1px solid var(--drui-field-line)!important;color:var(--drui-ink)!important;box-shadow:none!important}
+body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view input:not([type=checkbox]):focus{border-color:var(--drui-action)!important;outline:2px solid var(--drui-tag-info-bg)!important}
+body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view input::placeholder{color:var(--drui-muted)!important}
+body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .primary-button{background:var(--drui-action)!important;border-color:var(--drui-action)!important;color:#ffffff!important;box-shadow:none!important}
+body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .primary-button:hover{background:var(--drui-action-hover)!important}
+body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .text-button,body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .back-button,body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view a{color:var(--drui-action)!important}
+body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .oauth-button{background:var(--drui-surface)!important;border:1px solid var(--drui-field-line)!important;color:var(--drui-ink)!important}
+body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .auth-divider,body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .auth-divider span{color:var(--drui-muted)!important;background:var(--drui-surface)!important}
+body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .account-progress li{color:var(--drui-muted)!important}
+body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .account-progress li[aria-current="step"]{color:var(--drui-ink)!important}
+body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .owner-onboarding-callout,body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .device-storage-choice{background:var(--drui-bg)!important;border-color:var(--drui-line)!important;color:var(--drui-ink-soft)!important}
+body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .owner-onboarding-callout summary{color:var(--drui-ink)!important}
+body[data-drui-public="on"].drui-public-auth:has(#auth-view:not(.hidden))::before,body[data-drui-public="on"].drui-public-auth:has(#auth-view:not(.hidden))::after,body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view::before,body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view::after,body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .brand-panel::before,body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .brand-panel::after{background:none!important}
+body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .account-progress li span{background:var(--drui-tag-detail-bg)!important;border-color:var(--drui-tag-detail-bg)!important;color:var(--drui-tag-detail-ink)!important}
+body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .account-progress li[aria-current="step"] span{background:var(--drui-ink)!important;border-color:var(--drui-ink)!important;color:#ffffff!important}
+body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .premium-auth-brand,body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .premium-auth-product{border-color:var(--drui-line)!important}
+body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view .collector-create,body.premium-hub.drui-public-auth[data-drui-public="on"] #auth-view hr{border-color:var(--drui-line)!important}
