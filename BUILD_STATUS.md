@@ -1,3 +1,10 @@
+## 23 December 2026 — Orders screen tidied (behind `TCG_UI_SELL_ENABLED`)
+
+- **Why (owner's phone check):** the order cards looked messy: two blue buttons, a long stock code, technical notes.
+- **Change (`drui-sell.js`, `drui-sell.css`, sell switch only):** card name is the title, order number beneath it; "Post this order" is the one main action, "Mark as posted" is an outline button beside the tracking field, "Check Shopify" is a text link; the eBay label note sits flat on the card.
+- **Removed from view:** the `INV-…` stock code on the card line (kept as the line's tooltip) and the founder-only technical reasons list under a held order (the plain sentence stays; "Check Shopify" still gives the reasons). No action is hidden; every button does what it did.
+- **Tests:** `tests/ui/drui-sell.cjs` (9 checks); pictures `docs/ui/app-redesign-20261223/orders-tidy-phone-390.png` and `orders-tidy-desktop.png`, drawn with example orders, not live data.
+
 ## 23 December 2026 — Owner's phone check: greeting line removed, Search on the bar (branch `claude/admiring-cannon-4so2nn`; not merged, not deployed)
 
 - **Owner (23 Dec, on his phone, test account):** "There's a message at the top that says 'Welcome back, drop rate dash test account'. I think we can remove that." and "the search ... it's not on the bar anymore. I think it should still be on the bar."

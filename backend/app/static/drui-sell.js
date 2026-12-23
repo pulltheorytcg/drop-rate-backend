@@ -86,6 +86,20 @@
   // Only labels change: each button still does what the page wired it to do.
   const ROUTINE_NOTE = "Each sold card below says what to do next.";
   const plainWords = () => {
+    // Owner's phone check, 23 Dec: the long stock code is not for reading. It stays as the line's tooltip.
+    for (const meta of orders.querySelectorAll(".owner-dispatch-meta")) {
+      const parts = meta.textContent.split(" \u00b7 ");
+      const kept = parts.filter((part) => !/^INV-[0-9A-F]{8,}$/i.test(part.trim()));
+      if (kept.length !== parts.length) {
+        meta.title = parts.filter((part) => !kept.includes(part)).join(" ");
+        meta.textContent = kept.join(" \u00b7 ");
+      }
+    }
+    // A posted or delivered card reads as done, whichever shop it sold in.
+    for (const card of orders.querySelectorAll(".owner-dispatch-item")) {
+      const state = card.querySelector(".owner-dispatch-posted") && /^Posted /.test(card.querySelector(".owner-dispatch-posted").textContent) ? "posted" : "open";
+      if (card.dataset.druiSellCard !== state) card.dataset.druiSellCard = state;
+    }
     for (const button of orders.querySelectorAll(".owner-dispatch-fulfill")) {
       if (button.textContent === "Fulfill") button.textContent = "Post this order";
     }
