@@ -1716,12 +1716,13 @@ function renderSales(items) {
       }
       row.append(cell);
     });
-    // UI-6 (23 Dec 2026, TCG_UI_SELL_ENABLED): "what you receive" is shown only when the sale's fees and
-    // postage are recorded (the server's own test, the same one behind the Status column). Until then the
-    // cell says so in words, so the phone cards built from this table say the same. Only once drui-sell.js
-    // has run; otherwise the row is exactly as before.
+    // UI-6 (TCG_UI_SELL_ENABLED; corrected 23 Dec after the owner's phone check): what you receive is shown
+    // once the sale's fees are recorded (the server's own fees_reconciled). If only the postage cost is still
+    // to be recorded the amount stays, with a note saying so. With no fee recorded the cell says so in words.
+    // The phone cards are built from this table, so they say the same. Only once drui-sell.js has run.
     if (document.body.dataset.druiSellReady === "on" && !item.financials_complete) {
-      row.children[6].textContent = "Fees not settled yet";
+      if (!item.fees_reconciled) row.children[6].textContent = "Fees not settled yet";
+      else row.children[7].textContent = "Postage cost not recorded yet";
     }
     body.append(row);
   }

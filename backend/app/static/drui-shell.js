@@ -21,6 +21,7 @@
     scan: "M4 8V5a1 1 0 0 1 1-1h3 M16 4h3a1 1 0 0 1 1 1v3 M20 16v3a1 1 0 0 1-1 1h-3 M8 20H5a1 1 0 0 1-1-1v-3 M7 12h10",
     sell: "M4 4h7l9 9-7 7-9-9z M8.5 8.5h.01",
     profile: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M4 20c1.5-4 4.5-6 8-6s6.5 2 8 6",
+    search: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-3.5-3.5",
   };
   const icon = key => {
     const svg = document.createElementNS(SVG, "svg");
@@ -41,10 +42,9 @@
     return item;
   };
 
-  // Which bar item each existing view belongs to. Search has no bar item: it is reached from
-  // "Search & add" and "Add item", and sits under Collection.
+  // Which bar item each existing view belongs to. Search has its own bar item (owner, 23 Dec).
   const home = {
-    overview: "collection", inventory: "collection", search: "collection",
+    overview: "collection", inventory: "collection", search: "search",
     scan: "scan",
     selling: "sell", sales: "sell", balance: "sell", channels: "sell", settlements: "sell",
     more: "profile", profile: "profile", settings: "profile", founders: "profile",
@@ -54,6 +54,7 @@
   const items = [
     ["collection", "Collection", () => activateOwnerView("overview")],
     ...(shop ? [["shop", "Shop", () => document.dispatchEvent(new CustomEvent("drui-shop-requested"))]] : []),
+    ["search", "Search", () => activateOwnerView("search")],
     ["scan", "Scan", () => activateOwnerView("scan", true, true)],
     // UI-6: once its script has drawn the Selling tabs, Sell opens on Orders, the first tab.
     ["sell", "Sell", () => activateOwnerView(body.dataset.druiSellReady === "on" ? "sales" : "selling")],

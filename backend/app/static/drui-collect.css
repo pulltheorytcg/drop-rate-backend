@@ -9,7 +9,8 @@
 /* ---- Summary ---- */
 body.premium-hub.collector-workspace[data-drui-collect-ready="on"] #owner-view-overview .owner-hero{background:none!important;border:0!important;box-shadow:none!important;padding:8px 0 0!important;margin:0 0 16px!important;min-height:0!important}
 body.premium-hub.collector-workspace[data-drui-collect-ready="on"] #owner-view-overview .owner-hero-copy{padding:0!important;max-width:none!important}
-body.premium-hub.collector-workspace[data-drui-collect-ready="on"] #owner-view-overview .collector-greeting{margin:0 0 2px!important;font-size:14px;letter-spacing:0;text-transform:none}
+/* No greeting line (owner, 23 Dec): the screen opens on its title. The account name is on Profile. */
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] #owner-view-overview .collector-greeting{display:none!important}
 body.premium-hub.collector-workspace[data-drui-collect-ready="on"] #owner-view-overview .collector-headline{margin:0 0 16px!important;font-size:32px!important;line-height:1.1!important;font-weight:800!important;letter-spacing:-.03em!important;color:var(--drui-ink)!important}
 body.premium-hub.collector-workspace[data-drui-collect-ready="on"] #owner-view-overview .collector-headline em{font-style:normal!important;color:inherit!important;font-weight:inherit!important}
 /* The line under the title is kept only for an empty collection, where it says how to start. */

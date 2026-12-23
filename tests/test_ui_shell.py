@@ -303,8 +303,9 @@ def test_the_pages_own_script_changes_only_behind_the_sell_mark_and_uses_the_ser
     assert portal.count(guard) == 1 and portal.count("druiSell") == 1
     block = portal[portal.index(guard):]
     block = block[:block.index("body.append(row);")]
-    assert block.split("\n")[1].strip() == 'row.children[6].textContent = "Fees not settled yet";'
-    assert block.strip().endswith("}") and block.count(";") == 1          # one statement, no arithmetic
+    assert 'if (!item.fees_reconciled) row.children[6].textContent = "Fees not settled yet";' in block
+    assert 'else row.children[7].textContent = "Postage cost not recorded yet";' in block
+    assert "formatMoney" not in block and "_minor" not in block       # words only, no arithmetic
 
 
 # ---- the stylesheet ---------------------------------------------------------------------------------------------
@@ -357,5 +358,5 @@ def test_the_shell_script_is_presentation_only():
                       "innerHTML", "document.cookie", "/api/"):
         assert forbidden not in code, forbidden
     assert 'signOut.click()' in code                       # the page's own sign-out, not a second one
-    assert code.count("activateOwnerView(") == 5            # Collection, Scan, Sell, Profile, Search and add
+    assert code.count("activateOwnerView(") == 6            # Collection, Search, Scan, Sell, Profile, Search and add
     assert 'body.dataset.druiShell !== "on"' in code        # does nothing on an unmarked page
