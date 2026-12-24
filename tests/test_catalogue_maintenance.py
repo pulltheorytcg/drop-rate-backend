@@ -503,7 +503,7 @@ async def test_pokewallet_free_job_once_hourly_then_switches_from_trial_to_apply
     monkeypatch.setattr(jobs,'receipt',receipt)
     monkeypatch.setattr(jobs,'check_database_capacity',safe_capacity)
     settings=SimpleNamespace(catalogue_maintenance_actor_user_id=str(uuid4()),
-        pokewallet_enabled=True,pokewallet_api_key='pk_live_hidden',pokewallet_pricing_apply_enabled=False,
+        pokewallet_enabled=True,pokewallet_one_piece_enabled=True,pokewallet_api_key='pk_live_hidden',pokewallet_pricing_apply_enabled=False,
         pokewallet_pricing_request_limit=60)
     await jobs.daily_pass(Pool(conn),settings)
     assert len(state['calls'])==1 and state['calls'][0]['dry_run'] is True
@@ -594,7 +594,7 @@ async def test_apply_mode_uses_successful_trials_input_cursor(monkeypatch):
     monkeypatch.setattr(jobs,'check_database_capacity',capacity)
     monkeypatch.setattr(jobs,'record_coverage',authorized)
     await jobs.daily_pass(Pool(conn),SimpleNamespace(catalogue_maintenance_actor_user_id=str(uuid4()),
-        pokewallet_enabled=True,pokewallet_api_key='pk_live_secret_fixture',pokewallet_pricing_apply_enabled=True,
+        pokewallet_enabled=True,pokewallet_one_piece_enabled=True,pokewallet_api_key='pk_live_secret_fixture',pokewallet_pricing_apply_enabled=True,
         pokewallet_pricing_request_limit=15))
     assert len(state['called'])==1
     assert state['called'][0]['previous_cursor']=='English:24305'
@@ -724,7 +724,8 @@ async def test_pokewallet_is_never_called_unless_its_master_switch_is_on(monkeyp
     monkeypatch.setattr(jobs,'receipt',receipt)
     monkeypatch.setattr(jobs,'check_database_capacity',safe_capacity)
     everything_on=dict(catalogue_maintenance_actor_user_id=str(uuid4()),
-        pokewallet_api_key='pk_live_hidden',pokewallet_pricing_apply_enabled=True,
+        pokewallet_api_key='pk_live_hidden',pokewallet_one_piece_enabled=True,
+        pokewallet_pricing_apply_enabled=True,
         pokewallet_pricing_request_limit=60,pokewallet_dragon_ball_enabled=True,
         pokewallet_dragon_ball_apply_enabled=True,pokewallet_dragon_ball_request_limit=35,
         pokewallet_pokemon_enabled=True,pokewallet_pokemon_apply_enabled=True)
@@ -737,6 +738,130 @@ async def test_pokewallet_is_never_called_unless_its_master_switch_is_on(monkeyp
     from app.settings import Settings
     assert Settings.__dataclass_fields__['pokewallet_enabled'].default is False if hasattr(
         Settings,'__dataclass_fields__') else Settings.model_fields['pokewallet_enabled'].default is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("one_piece,dragon_ball,expected",[
+    (False,True,['dragon_ball']),   # 24 Dec 2026: bring back the Dragon Ball feed only
+    (True,False,['one_piece']),
+    (False,False,[]),
+    (None,True,['dragon_ball']),    # One Piece switch absent: off
+])
+async def test_master_switch_runs_only_the_pokewallet_jobs_whose_own_switch_is_on(
+        monkeypatch,one_piece,dragon_ball,expected):
+    now=datetime.now(timezone.utc)
+    calls=[];receipts=[]
+    class DailyConnection(Connection):
+        async def fetch(self,sql,*args):
+            if 'reference_sync_runs' in sql:
+                return [dict(source=s,status='COMPLETE',started_at=now,
+                             report={'importer_revision':jobs.SOURCE_REVISIONS.get(s,1)})
+                        for s in jobs.SOURCES]
+            revisions={'REFERENCE_PRICES':jobs.REFERENCE_JOB_REVISION,
+                       'SEALED_REFERENCE_PRICES':jobs.SEALED_MARKET_REVISION,
+                       'CATALOGUE_VALUES':jobs.CATALOGUE_VALUE_REVISION,
+                       'CARDMARKET_VALUES':jobs.CARDMARKET_VALUE_REVISION,
+                       'CATALOGUE_COVERAGE':1}
+            return [dict(job=j,status='COMPLETE',started_at=now,report={'importer_revision':r})
+                    for j,r in revisions.items()]
+    conn=DailyConnection()
+    @asynccontextmanager
+    async def user_connection(*args):yield conn
+    async def authorized(*args):pass
+    def tracked(name):
+        async def refresh(*args,**kwargs):
+            calls.append(name)
+            return {'requests':1,'eligible_quotes':0,'writes_attempted':0,'cursor':None}
+        return refresh
+    async def receipt(*args):receipts.append(args)
+    async def safe_capacity(_):
+        from app.database_capacity import assess_capacity
+        return assess_capacity(321_334_419,'off')
+    monkeypatch.setattr(jobs,'user_connection',user_connection)
+    monkeypatch.setattr(jobs,'require_platform_admin',authorized)
+    monkeypatch.setattr(jobs,'refresh_pokewallet_one_piece',tracked('one_piece'))
+    monkeypatch.setattr(jobs,'refresh_pokewallet_dragon_ball',tracked('dragon_ball'))
+    monkeypatch.setattr(jobs,'refresh_pokewallet_pokemon',tracked('pokemon'))
+    monkeypatch.setattr(jobs,'receipt',receipt)
+    monkeypatch.setattr(jobs,'check_database_capacity',safe_capacity)
+    values=dict(catalogue_maintenance_actor_user_id=str(uuid4()),pokewallet_enabled=True,
+        pokewallet_api_key='pk_live_hidden',pokewallet_pricing_apply_enabled=True,
+        pokewallet_pricing_request_limit=60,pokewallet_dragon_ball_enabled=dragon_ball,
+        pokewallet_dragon_ball_apply_enabled=True,pokewallet_dragon_ball_request_limit=35,
+        pokewallet_pokemon_enabled=False)
+    if one_piece is not None:
+        values['pokewallet_one_piece_enabled']=one_piece
+    await jobs.daily_pass(Pool(conn),SimpleNamespace(**values))
+    assert calls==expected
+    written={r[2] for r in receipts if str(r[2]).startswith('POKEWALLET')}
+    assert written=={{'one_piece':'POKEWALLET_PRICES','dragon_ball':'POKEWALLET_DBS_PRICES'}[c] for c in expected}
+    if 'dragon_ball' in expected:
+        dbs_receipt=next(r for r in receipts if r[2]=='POKEWALLET_DBS_PRICES')
+        assert dbs_receipt[4]['importer_revision']==jobs.POKEWALLET_DBS_JOB_REVISION*10+1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refresh_only",[True,False,None])
+async def test_dragon_ball_refresh_only_switch_reaches_the_job_and_its_revision(monkeypatch,refresh_only):
+    now=datetime.now(timezone.utc)
+    calls=[];receipts=[]
+    class DailyConnection(Connection):
+        async def fetch(self,sql,*args):
+            if 'reference_sync_runs' in sql:
+                return [dict(source=s,status='COMPLETE',started_at=now,
+                             report={'importer_revision':jobs.SOURCE_REVISIONS.get(s,1)})
+                        for s in jobs.SOURCES]
+            revisions={'REFERENCE_PRICES':jobs.REFERENCE_JOB_REVISION,
+                       'SEALED_REFERENCE_PRICES':jobs.SEALED_MARKET_REVISION,
+                       'CATALOGUE_VALUES':jobs.CATALOGUE_VALUE_REVISION,
+                       'CARDMARKET_VALUES':jobs.CARDMARKET_VALUE_REVISION,
+                       'CATALOGUE_COVERAGE':1}
+            return [dict(job=j,status='COMPLETE',started_at=now,report={'importer_revision':r})
+                    for j,r in revisions.items()]
+    conn=DailyConnection()
+    @asynccontextmanager
+    async def user_connection(*args):yield conn
+    async def authorized(*args):pass
+    async def refresh(*args,**kwargs):
+        calls.append(kwargs)
+        return {'requests':1,'eligible_quotes':0,'writes_attempted':0,'cursor':None}
+    async def receipt(*args):receipts.append(args)
+    async def safe_capacity(_):
+        from app.database_capacity import assess_capacity
+        return assess_capacity(321_334_419,'off')
+    monkeypatch.setattr(jobs,'user_connection',user_connection)
+    monkeypatch.setattr(jobs,'require_platform_admin',authorized)
+    monkeypatch.setattr(jobs,'refresh_pokewallet_dragon_ball',refresh)
+    monkeypatch.setattr(jobs,'receipt',receipt)
+    monkeypatch.setattr(jobs,'check_database_capacity',safe_capacity)
+    values=dict(catalogue_maintenance_actor_user_id=str(uuid4()),pokewallet_enabled=True,
+        pokewallet_api_key='pk_live_hidden',pokewallet_dragon_ball_enabled=True,
+        pokewallet_dragon_ball_apply_enabled=True,pokewallet_dragon_ball_request_limit=35)
+    if refresh_only is not None:
+        values['pokewallet_dragon_ball_refresh_only_enabled']=refresh_only
+    await jobs.daily_pass(Pool(conn),SimpleNamespace(**values))
+    assert len(calls)==1 and calls[0]['refresh_only'] is bool(refresh_only)
+    assert calls[0]['dry_run'] is False
+    assert calls[0]['request_limit']==jobs.DBS_HOURLY_REQUEST_BUDGET
+    rev=next(r for r in receipts if r[2]=='POKEWALLET_DBS_PRICES')[4]['importer_revision']
+    assert rev==jobs.POKEWALLET_DBS_JOB_REVISION*10+1+(1000 if refresh_only else 0)
+
+
+def test_one_piece_pokewallet_switch_defaults_off():
+    from pathlib import Path
+    from app.settings import Settings
+    fields=getattr(Settings,'__dataclass_fields__',None)
+    default=(fields['pokewallet_one_piece_enabled'].default if fields
+             else Settings.model_fields['pokewallet_one_piece_enabled'].default)
+    assert default is False
+    default=(fields['pokewallet_dragon_ball_refresh_only_enabled'].default if fields
+             else Settings.model_fields['pokewallet_dragon_ball_refresh_only_enabled'].default)
+    assert default is False
+    root=Path(__file__).resolve().parents[1]
+    assert '"TCG_POKEWALLET_DBS_REFRESH_ONLY_ENABLED", False)' in (
+        root/'backend/app/settings.py').read_text(encoding='utf-8')
+    assert '_boolean("TCG_POKEWALLET_ONE_PIECE_ENABLED", False)' in (
+        root/'backend/app/settings.py').read_text(encoding='utf-8')
 
 
 def test_every_pokewallet_entry_point_checks_the_master_switch():
