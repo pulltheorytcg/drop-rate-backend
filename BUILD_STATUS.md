@@ -1,3 +1,14 @@
+## 24 December 2026 — Comics: Marvel/DC crossovers listed under both publishers (switch off until released)
+
+- **Owner (24 Dec):** a comic is filed under whoever published it; a Marvel/DC crossover can sit under both.
+- **Data correction (owner approved, 24 Dec, live):** "DEADPOOL BATMAN #1" (catalogue id `185de3d6-93ae-4d45-8efa-b57f44bbb99b`, seller-entered, publisher text "Marvel; DC", one DRAFT stock item) moved from `OTHER_COMICS` to `MARVEL_COMICS` in `tcg.catalogue_product_profiles` and `tcg.comic_printing_details` (two rows, guarded on the old value). Identity status left `NEEDS_REVIEW`; nothing else changed.
+- **Live before this entry:** PR #1703 merged (`ed10fd09`), `TCG_COMICS_MARVEL_DC_ONLY_ENABLED=true`, deployed 14:18 UTC, `/health/ready` 200, no 5xx.
+- **Built:** `backend/app/comic_crossover.py`, switch `TCG_COMICS_CROSSOVER_BOTH_ENABLED` (default off). On: a `MARVEL_COMICS` comic whose publisher fact also names DC is listed when browsing DC, and the mirror case; it stays under its own publisher with its own label, and the full comics list shows it once. Display grouping only: no row changes, no migration.
+- **Match is exact:** publisher text split at `;`, `/`, `&`, `,`, ` and `; a whole name must equal a reviewed alias (`marvel`, `marvel comics`, `dc`, `dc comics`). "DC Thomson", "Marvelous" and non-ASCII text do not match. `OTHER_COMICS` and manga are never crossovers.
+- **Production (read only):** the rule matches exactly one comic today, the one above.
+- **Known limit:** a direct API call with `system_code=DC_COMICS` and no group shows a crossover's set as its own Marvel tile; the app always sends the group.
+- **Tests:** `tests/test_comic_crossover.py`, `tests/comic_crossover_postgres.py` (PGlite as CI runs it and native PostgreSQL 16; 168 lists over three routes, two owners, Marvel/DC-only switch off and on). Full pytest passed. Built by a child session confirmed on Opus 5.5.
+
 ## 24 December 2026 — Postage labels: a card Shopify already shows as sent is picked up when the seller taps it
 
 - **Owner request (24 Dec):** the app should know when a label has been bought in Shopify or eBay so sellers can print and finish the order in the app.
