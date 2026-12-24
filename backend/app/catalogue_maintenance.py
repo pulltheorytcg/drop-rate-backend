@@ -881,6 +881,17 @@ async def daily_pass(pool,settings):
                     if result.get('writes_applied'):
                         await record_coverage_safely(pool,actor)
                         coverage_recorded=True
+            # Japanese One Piece / Fusion World from CardTrader Japanese offers (24 Dec 2026).
+            # Off unless TCG_CARDTRADER_JAPANESE_GUIDES_ENABLED; dry run unless its apply
+            # switch; hourly by its own receipt; never stops the rest of this pass.
+            try:
+                from .cardtrader_japanese_guides import maintenance_pass as cardtrader_japanese_pass
+                japanese=await cardtrader_japanese_pass(pool,actor,settings)
+                if japanese and japanese.get('writes_applied'):
+                    await record_coverage_safely(pool,actor)
+                    coverage_recorded=True
+            except Exception as exc:
+                log.error('CARDTRADER_JAPANESE_GUIDES_FAILED %s',type(exc).__name__)
             # Drop Rate's own rules-verified 04:00 UK catalogue values.
             # This runs inside the existing worker lock/capacity guard and
             # never mutates founder/consignor inventory or Shopify directly.
