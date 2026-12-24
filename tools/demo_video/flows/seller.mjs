@@ -89,7 +89,7 @@ export async function run(page, shot) {
     document.body.style.cssText = 'margin:0;height:100vh;display:grid;place-items:center;background:#fff';
     document.querySelector('img').style.cssText = 'width:100vw;height:auto;margin:0';
   });
-  await labelTab.waitForTimeout(1200);
+  await labelTab.waitForTimeout(2800);
   await shot('label', labelTab);
   await labelTab.close();
   await page.bringToFront();

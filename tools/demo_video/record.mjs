@@ -44,6 +44,7 @@ await context.addInitScript(() => {
 await page.goto(ORIGIN + startPath);
 await page.waitForTimeout(1200);
 const capture = await startCapture(page, path.join(out, `${flowName}-frames`));
+context.on('page', other => { if (other !== page) capture.follow(other); });
 let failed = null;
 try { await flow.run(page, async () => {}); } catch (error) { failed = error; }
 const result = await capture.stop(path.join(out, `${flowName}.mp4`));

@@ -7,19 +7,33 @@ import { execFileSync } from 'node:child_process';
 export async function startCapture(page, dir) {
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
-  const client = await page.context().newCDPSession(page);
   const frames = [];
-  client.on('Page.screencastFrame', async event => {
-    const file = path.join(dir, `f${String(frames.length).padStart(6, '0')}.jpg`);
-    fs.writeFileSync(file, Buffer.from(event.data, 'base64'));
-    frames.push({ file, at: event.metadata.timestamp });
-    try { await client.send('Page.screencastFrameAck', { sessionId: event.sessionId }); } catch (_) { /* page closed */ }
-  });
-  await client.send('Page.startScreencast', { format: 'jpeg', quality: 95, everyNthFrame: 1 });
+  let front = page;   // only the tab in front is filmed, as on a phone
+  const film = async target => {
+    const client = await target.context().newCDPSession(target);
+    client.on('Page.screencastFrame', async event => {
+      if (target === front) {
+        const file = path.join(dir, `f${String(frames.length).padStart(6, '0')}.jpg`);
+        fs.writeFileSync(file, Buffer.from(event.data, 'base64'));
+        frames.push({ file, at: event.metadata.timestamp });
+      }
+      try { await client.send('Page.screencastFrameAck', { sessionId: event.sessionId }); } catch (_) { /* tab closed */ }
+    });
+    await client.send('Page.startScreencast', { format: 'jpeg', quality: 95, everyNthFrame: 1 });
+    return client;
+  };
+  const client = await film(page);
   return {
+    /* A tab the app opens (the postage label) takes over the picture until it is closed. */
+    async follow(other) {
+      front = other;
+      other.on('close', () => { front = page; });
+      try { await film(other); } catch (_) { front = page; }
+    },
     async stop(output, { tail = 0.6 } = {}) {
       await client.send('Page.stopScreencast');
       const lines = [];
+      frames.sort((a, b) => a.at - b.at);
       frames.forEach((frame, index) => {
         const next = frames[index + 1];
         lines.push(`file '${frame.file}'`, `duration ${(next ? next.at - frame.at : tail).toFixed(4)}`);
