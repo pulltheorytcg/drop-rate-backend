@@ -487,11 +487,21 @@ async def prewarm(pool, maintenance_actor_user_id: str | None) -> bool:
         return False
 
 
-async def fetch(connection, query, params, snapshot, *, shared_keys=(), bounded=None, **scope):
+async def fetch(connection, query, params, snapshot, *, shared_keys=(), bounded=None, exact_keys=False, **scope):
     """``bounded`` is an equivalent (query, params) whose name search is applied
     inside the reference CTE (plan 17 WP-A). It replaces every whole-catalogue
-    fallback below; the indexed R2 shortcuts are still tried first."""
+    fallback below; the indexed R2 shortcuts are still tried first.
+
+    With comic_scope switched on, comics outside Marvel and DC are left out here for every
+    route (current SQL, snapshot SQL and the indexed shortcuts), except in a request by exact
+    keys (``exact_keys``: saved items, direct links). Off: every query is sent as built."""
+    from . import comic_scope
     from .catalogue_browser import REFERENCE_VALUES_CTE
+    hide_comics=comic_scope.enabled() and not exact_keys
+    # The shortcuts below recognise ``query`` by its text; the database is sent ``live_query``.
+    live_query=comic_scope.scoped_query(query) if hide_comics else query
+    if hide_comics and bounded is not None:
+        bounded=(comic_scope.scoped_query(bounded[0]),bounded[1])
     if REFERENCE_VALUES_CTE in query:
         # A filtered value sort must rank *all* matching printings using live
         # prices, but need not rebuild unrelated games' source rows in SQL.
@@ -505,7 +515,11 @@ async def fetch(connection, query, params, snapshot, *, shared_keys=(), bounded=
                     from . import catalogue_r2_market
                     market=await catalogue_r2_market.read(connection)
                     if market is not None:
-                        sql,args=indexed_value_sql(query,params,browse_for(snapshot),
+                        selected=browse_for(snapshot)
+                        if hide_comics:
+                            selected=comic_scope.scoped_browse_index(
+                                selected,await comic_scope.held_comics(connection,params[0]))
+                        sql,args=indexed_value_sql(query,params,selected,
                             filter_system=True,market=market,shared_keys=shared_keys)
                         async with connection.transaction():
                             rows=await connection.fetch(sql,*args)
@@ -517,7 +531,7 @@ async def fetch(connection, query, params, snapshot, *, shared_keys=(), bounded=
             except Exception as exc:
                 log.warning('CATALOGUE_R2_FILTERED_VALUE_FALLBACK type=%s',type(exc).__name__)
         rows=await (connection.fetch(bounded[0],*bounded[1]) if bounded is not None
-                    else connection.fetch(query,*params))
+                    else connection.fetch(live_query,*params))
         log.info('CATALOGUE_DYNAMIC_VALUE_DATABASE rows=%s',len(rows))
         return rows
     if snapshot is not None and navigation_enabled():
@@ -526,6 +540,9 @@ async def fetch(connection, query, params, snapshot, *, shared_keys=(), bounded=
             if query in (GAMES_SQL, SETS_SQL):
                 nav=await eligible_navigation(connection,snapshot)
                 if nav is not None:
+                    if hide_comics:
+                        nav=comic_scope.scoped_navigation(
+                            nav,await comic_scope.held_comics(connection,params[0]))
                     if query==GAMES_SQL:
                         return nav.games()
                     if isinstance(params[3],str) and params[3].isascii():
@@ -545,6 +562,9 @@ async def fetch(connection, query, params, snapshot, *, shared_keys=(), bounded=
                 and provider_entity_type='CARD_PRINTING'
                 and provider_variant_key='')"""):
                 selected=browse_for(snapshot)
+                if hide_comics:
+                    selected=comic_scope.scoped_browse_index(
+                        selected,await comic_scope.held_comics(connection,params[0]))
                 from . import catalogue_r2_market
                 market=await catalogue_r2_market.read(connection)
                 if extended_browse_enabled():
@@ -574,14 +594,14 @@ async def fetch(connection, query, params, snapshot, *, shared_keys=(), bounded=
         return rows
     if snapshot is not None:
         try:
-            rows=await fetch_snapshot(connection,query,params,snapshot,**scope)
+            rows=await fetch_snapshot(connection,live_query,params,snapshot,**scope)
             log.info('CATALOGUE_R2_LIVE_HIT generation=%s rows=%s',snapshot.generation,len(rows))
             return rows
         except Exception as exc:
             if isinstance(exc,(asyncpg.InterfaceError,asyncpg.PostgresConnectionError,TimeoutError,OSError)):
                 raise
             log.warning('CATALOGUE_R2_LIVE_QUERY_FALLBACK type=%s',type(exc).__name__)
-    return await fetch_current(connection,query,params)
+    return await fetch_current(connection,live_query,params)
 
 
 def live_plan_guard_enabled():

@@ -80,7 +80,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import ebay_window
+from . import comic_scope, ebay_window
 from .access_control import require_platform_admin, require_platform_admin_request
 from .auth import AuthenticatedUser, require_user
 from .book_ebay_context import PASS_GUARD_CODES, BookListingContextService, edition_target
@@ -186,7 +186,9 @@ def plan(rows: list[dict[str, Any]], *, now: datetime) -> dict[str, Any]:
     """Editions that can be looked up (a checked ISBN edition), stock first, and which are due."""
     editions, skipped = [], 0
     for row in rows:
-        target = edition_target(row)
+        # Comics hidden from the catalogue (comic_scope, default off) spend no eBay call; their
+        # stored prices are kept.
+        target = None if comic_scope.hidden(row.get("system_code")) else edition_target(row)
         if target is None:
             skipped += 1
             continue

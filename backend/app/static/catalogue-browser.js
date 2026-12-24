@@ -389,18 +389,25 @@ window.DropRateCatalogue = (() => {
       if(opened===false)this.resumeSearch().then(()=>{if(this.active())this.find(".dr-browse-status").textContent="Item entry is still loading. Please try again shortly.";});
     }
     pickGame(game) { this.categoryId=this.isBookFamily(game.system_code)?game.system_code:"TCG";this.filters.system_code=game.system_code;this.filters.language="";this.filters.product_type=this.isBookFamily(game.system_code)?"COMIC":"";this.filters.browse_group="";this.set=null;this.page="products";this.load(); }
+    // The server names the groups it does not offer (comics: Marvel and DC only).
+    browseGroup() {
+      const group=browseGroups[this.categoryId];
+      const hidden=this.games.find(game=>game.system_code===this.categoryId)?.hidden_browse_groups||[];
+      return group&&hidden.length?{...group,choices:group.choices.filter(([id])=>!hidden.includes(id))}:group;
+    }
     pickBrowseGroup(value) {
-      if(this.saving || !browseGroups[this.categoryId]?.choices.some(([id])=>id===value))return;
+      if(this.saving || !this.browseGroup()?.choices.some(([id])=>id===value))return;
       this.filters.browse_group=value;this.filters.system_code=categories[this.categoryId].system;
       this.set=null;this.browseAll=true;this.load();
     }
     renderBrowseGroups() {
-      const nav=this.find(".dr-browse-groups"),group=browseGroups[this.categoryId];
+      const nav=this.find(".dr-browse-groups"),group=this.browseGroup();
       nav.hidden=!group;if(!group)return;
       nav.setAttribute("aria-label",group.label);
       // Keep the focused control mounted while results load and paginate.
-      if(nav.dataset.groupCategory!==this.categoryId){
-        nav.replaceChildren();nav.dataset.groupCategory=this.categoryId;
+      const mounted=[this.categoryId,...group.choices.map(([id])=>id)].join(" ");
+      if(nav.dataset.groupCategory!==mounted){
+        nav.replaceChildren();nav.dataset.groupCategory=mounted;
         for(const [id,label] of group.choices){
           const control=button(label,()=>this.pickBrowseGroup(id));control.dataset.browseGroup=id;nav.append(control);
         }
@@ -910,7 +917,7 @@ window.DropRateCatalogue = (() => {
         control.value=draft[key]||(key==="sort"?this.appliedSort||"newest":"");control.addEventListener("change",()=>{draft[key]=control.value;});wrap.append(control);fields.append(wrap);return control;
       };
       if(this.categoryId==="TCG")select("Game","system_code",[["","All trading card games"],...this.games.filter(game=>tcgSystems.has(game.system_code)).map(game=>[game.system_code,game.game])]);
-      else if(browseGroups[this.categoryId])select(browseGroups[this.categoryId].label,"browse_group",browseGroups[this.categoryId].choices);
+      else if(browseGroups[this.categoryId]){const group=this.browseGroup();select(group.label,"browse_group",group.choices);}
       const languages=[...new Set(this.games.filter(game=>this.categoryId==="TCG"?tcgSystems.has(game.system_code):[this.categoryId,categories[this.categoryId].system].includes(game.system_code)).flatMap(game=>game.languages||[]))].sort();
       if(this.filters.language&&!languages.includes(this.filters.language))languages.push(this.filters.language);
       if(languages.length)select("Language","language",[["","All languages"],...languages.map(language=>[language,language])]);

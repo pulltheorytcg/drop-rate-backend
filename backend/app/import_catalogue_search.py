@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from .comic_scope import search_clause
+
 
 def search_tokens(term: str) -> list[str]:
     """Bounded literal terms can match across number, set and name fields.
@@ -35,3 +37,7 @@ order by
   p.game,p.set_name,p.name,p.card_number,p.id
 limit 16
 """
+
+# With comics limited to Marvel and DC (comic_scope): the same search, $4 = the signed-in owner.
+MARVEL_DC_SEARCH_SQL = CATALOGUE_SEARCH_SQL.replace(
+    "\norder by", "\n  and " + search_clause(4) + "\norder by", 1)

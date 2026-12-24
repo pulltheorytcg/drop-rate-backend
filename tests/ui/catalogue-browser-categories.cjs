@@ -68,6 +68,20 @@ function fixture(override,gameRows=games) {
     await f.choose("TCG");assert.equal(f.lastQuery().get("browse_group"),null);assert.equal(f.browser.find(".dr-browse-groups").hidden,true);
     f.finish();checks++;
   }
+  // Marvel and DC only: the server withdraws the Indie and Other tiles (and the
+  // same two choices in the filter sheet). Manga keeps every group.
+  {
+    const f=fixture(undefined,games.map(game=>game.system_code==="COMICS"?{...game,hidden_browse_groups:["INDIE","OTHER"]}:game));
+    await f.browser.open();await f.choose("COMICS");
+    assert.deepEqual([...f.browser.find(".dr-browse-groups").querySelectorAll("button")].map(n=>n.textContent),["All comics","Marvel","DC"]);
+    const count=f.calls.length;f.browser.pickBrowseGroup("INDIE");assert.equal(f.calls.length,count);
+    f.browser.find('[data-browse-group="DC"]').click();await tick();assert.equal(f.lastQuery().get("browse_group"),"DC");
+    f.browser.openFilters();
+    assert.deepEqual([...f.browser.sheet.querySelector('[data-filter="browse_group"]').options].map(o=>o.value),["","MARVEL","DC"]);
+    f.browser.closeSheet();await f.choose("MANGA");
+    assert.equal(f.browser.find(".dr-browse-groups").querySelectorAll("button").length,7);
+    f.finish();checks++;
+  }
   // Server paging, saved keys and ownership retain the selected group. Picking
   // another group resets offset instead of reusing a partially filtered page.
   {
