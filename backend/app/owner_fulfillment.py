@@ -222,7 +222,7 @@ async def owner_to_ship(
             "order_status": record["order_status"],
             # The seller's own item (the query joins on i.owner_id=$1): lets the page ask the
             # owned-item picture route for this exact copy. Not a buyer detail.
-            "inventory_id": record["inventory_id"],
+            "inventory_id": record.get("inventory_id"),
             "inventory_code": record["inventory_code"],
             "card_name": record["card_name"],
             "game": record["game"],
