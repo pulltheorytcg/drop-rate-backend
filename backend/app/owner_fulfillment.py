@@ -161,6 +161,24 @@ async def owner_to_ship(
             """,
             owner_id,
         )
+        # Still to post: no posting record yet. The page counts these and lists them first, so an
+        # order leaves "To post" as soon as posting is recorded (by hand, or read from Shopify/eBay).
+        to_post = await connection.fetchval(
+            """
+            select count(*)::int
+            from tcg.order_items oi
+            join tcg.orders o on o.id=oi.order_id
+            join tcg.inventory_items i
+              on i.id=oi.inventory_id and i.owner_id=$1
+            where oi.owner_id=$1
+              and o.source in ('SHOPIFY','EBAY','WHATNOT')
+              and o.status in ('PAID','PARTIALLY_REFUNDED')
+              and not exists (select 1 from tcg.order_item_fulfilments pf
+                              where pf.order_item_id=oi.id and pf.owner_id=$1
+                                and pf.posted_at is not null)
+            """,
+            owner_id,
+        )
         rows = await connection.fetch(
             """
             select
@@ -193,7 +211,7 @@ async def owner_to_ship(
             where oi.owner_id=$1
               and o.source in ('SHOPIFY','EBAY','WHATNOT')
               and o.status in ('PAID','PARTIALLY_REFUNDED')
-            order by o.placed_at desc,oi.id
+            order by (f.posted_at is not null),o.placed_at desc,oi.id
             limit $2 offset $3
             """,
             owner_id, limit, offset,
@@ -245,6 +263,7 @@ async def owner_to_ship(
             items[-1]["shopify_label"] = label_states[record["order_item_id"]]
     return jsonable_encoder({
         "total": int(total or 0),
+        "to_post": int(to_post or 0),
         "limit": limit,
         "offset": offset,
         "items": items,

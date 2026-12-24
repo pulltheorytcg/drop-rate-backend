@@ -192,7 +192,7 @@
     attention.replaceChildren();
     const dispatchText = $("owner-dispatch-count")?.textContent?.trim() || "";
     const orders = /^\d+$/.test(dispatchText) ? Number(dispatchText) : 0;
-    if (orders) attention.append(attentionItem(`${orders} ${orders === 1 ? "order" : "orders"} to prepare`, "See the next available action for each order", () => navigate("sales"), "sales"));
+    if (orders) attention.append(attentionItem(`${orders} ${orders === 1 ? "order" : "orders"} to post`, "See the next available action for each order", () => navigate("sales"), "sales"));
     const review = Number(summary?.collection_states?.review || 0);
     if (review > 0) attention.append(attentionItem(`${review} not on sale yet`, `Drop Rate is checking ${review === 1 ? "it" : "them"}`, () => window.DropRateCollection?.setFilters?.({listing_state: "REVIEW"}, {reset: true, navigate: true}), "verification"));
     attention.hidden = !attention.childElementCount;

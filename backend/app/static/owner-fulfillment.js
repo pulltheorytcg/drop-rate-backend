@@ -279,14 +279,27 @@
       renderPagination();
       return;
     }
-    itemText(element(ids.total), String(page.total));
+    // The heading counts what is still to post, not every paid order (owner, 24 Dec).
+    const toPost = Number.isInteger(result.to_post) && result.to_post >= 0 ? Math.min(result.to_post, page.total) : page.total;
+    itemText(element(ids.total), String(toPost));
+    // Posted orders move out of the way into one closed group below.
+    let postedGroup = null;
+    const postedList = () => {
+      if (!postedGroup) {
+        postedGroup = document.createElement("details");
+        postedGroup.className = "owner-dispatch-posted-group";
+        const count = page.total - toPost;
+        postedGroup.append(tag("summary", "", `Posted · ${count} ${count === 1 ? "order" : "orders"}`));
+      }
+      return postedGroup;
+    };
     if (!rows.length) {
       list.append(tag("p", "owner-dispatch-empty", "No orders to post right now."));
       itemText(element(ids.status), "When one of your cards sells, it appears here.");
       renderPagination();
       return;
     }
-    itemText(element(ids.status), "Each sold card below says what to do next.");
+    itemText(element(ids.status), toPost ? "Each sold card below says what to do next." : "Nothing to post right now.");
     for (const entry of rows) {
       const card = document.createElement("article");
       card.className = "owner-dispatch-item";
@@ -367,7 +380,7 @@
           card.append(remote);
         }
       }
-      list.append(card);
+      if (entry.posting?.posted_at) postedList().append(card); else list.append(card);
       // In-app Shopify labels (owner-labels.js) add their own box, only when
       // the server sent `shopify_label` for this row (labels switched on).
       // `entry.label` is the eBay uploaded label (order-labels.js), not this.
@@ -376,6 +389,10 @@
           detail: {item: entry, card},
         }));
       }
+    }
+    if (postedGroup) {
+      if (!list.children.length) list.append(tag("p", "owner-dispatch-empty", "No orders to post right now."));
+      list.append(postedGroup);
     }
     renderPagination();
   }

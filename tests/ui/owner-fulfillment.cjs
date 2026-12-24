@@ -451,5 +451,44 @@ function fixture(handler=async()=>result(),setup={}){
     assert.deepEqual(founder.lines,["Your physical shipping location needs verification.","The actual carrier cost and purchase record must be verified."]);
     founder.f.finish();checks++;
   }
+  { // Posted orders leave "To post": the heading counts only what is still to post (owner, 24 Dec).
+    const posted=(n,extra={})=>({...paidItem,order_item_id:`0dbb6005-7be1-43cf-b872-3ba4a1bdbf0${n}`,order_number:`#20${n}`,blockers:[],
+      posting:{posted_at:"2026-12-20T10:00:00+00:00",carrier:"Royal Mail",tracking_number:`YD00000000${n}GB`},...extra});
+    const waiting={...paidItem,blockers:[],order_number:"#3001"};
+    const count=f=>f.w.document.getElementById("owner-dispatch-count").textContent;
+    const top=f=>[...f.list().children].filter(node=>node.matches(".owner-dispatch-item"));
+    const group=f=>f.list().querySelector("details.owner-dispatch-posted-group");
+    // One still to post, four posted.
+    let f=fixture(async()=>({...result([waiting,posted(1),posted(2),posted(3),posted(4,{channel:"EBAY"})],5),to_post:1}));
+    await tick();await tick();
+    assert.equal(count(f),"1");
+    assert.equal(top(f).length,1);assert.match(top(f)[0].textContent,/#3001/);
+    assert.equal(group(f).open,false,"posted orders start closed");
+    assert.equal(group(f).querySelector("summary").textContent,"Posted · 4 orders");
+    assert.equal(group(f).querySelectorAll(".owner-dispatch-item").length,4);
+    assert.equal(f.status(),"Each sold card below says what to do next.");
+    f.finish();
+    // Everything posted: nothing to post, and the count is 0 (so the Collection chip goes away).
+    f=fixture(async()=>({...result([posted(1)],1),to_post:0}));
+    await tick();await tick();
+    assert.equal(count(f),"0");assert.equal(top(f).length,0);
+    assert.match(f.list().querySelector(".owner-dispatch-empty").textContent,/No orders to post right now/);
+    assert.equal(group(f).querySelector("summary").textContent,"Posted · 1 order");
+    assert.equal(f.status(),"Nothing to post right now.");
+    f.finish();
+    // An older server answer with no to_post, or a bad one, falls back to the full count: never a low number by mistake.
+    for(const bad of [undefined,-1,"1",1.5,null]){
+      f=fixture(async()=>({...result([waiting,posted(1)],2),to_post:bad}));
+      await tick();await tick();
+      assert.equal(count(f),"2",String(bad));
+      assert.equal(top(f).length,1);assert.equal(group(f).querySelectorAll(".owner-dispatch-item").length,1);
+      f.finish();
+    }
+    // A count larger than the total is capped.
+    f=fixture(async()=>({...result([waiting],1),to_post:9}));
+    await tick();await tick();
+    assert.equal(count(f),"1");assert.equal(group(f),null);
+    f.finish();checks++;
+  }
   console.log("Seller dispatch review: "+checks+" DOM scenarios passed.");
 })().catch(error=>{console.error(error);process.exitCode=1;});

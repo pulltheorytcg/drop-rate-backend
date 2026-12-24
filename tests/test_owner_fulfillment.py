@@ -164,4 +164,11 @@ def test_live_like_paged_query_never_leaks_other_owner_or_address(monkeypatch):
     assert "customer_email" not in str(response)
     assert "shipping_address" not in str(response)
     assert str(other_owner) not in str(response)
-    assert [kind for kind, *_ in captured] == ["count", "page", "events"]
+    assert [kind for kind, *_ in captured] == ["count", "count", "page", "events"]
+    # The second count is what is still to post: same owner-bound rows, minus any with a posting record.
+    to_post_statement = captured[1][1]
+    assert "i.owner_id=$1" in to_post_statement and "pf.owner_id=$1" in to_post_statement
+    assert "pf.posted_at is not null" in to_post_statement
+    assert response["to_post"] == 1
+    # Unposted lines come first, so a posted order never pushes one still to post off the page.
+    assert "order by (f.posted_at is not null),o.placed_at desc,oi.id" in captured[2][1]
