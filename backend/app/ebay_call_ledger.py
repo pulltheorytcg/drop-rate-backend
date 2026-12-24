@@ -13,6 +13,7 @@ import json
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
+from . import ebay_shares
 from .access_control import require_platform_admin
 from .database_capacity import check_database_capacity
 from .db import acquire_connection
@@ -81,6 +82,15 @@ async def reserve_on(connection, actor, job, *, now=None):
             if job in NEW_LINE_JOBS and int(await connection.fetchval(
                     NEW_LINES_USED_TODAY_SQL, sorted(NEW_LINE_JOBS))) >= NEW_LINE_DAILY_CAP:
                 raise LedgerRefused("NEW_LINES_DAILY_CAP")
+            # Fair shares on (ebay_shares): the jobs counted as OTHER keep to their minimum in eBay's
+            # window (the last 08:00 UTC); a counter that cannot be read refuses the call.
+            if ebay_shares.enabled() and ebay_shares.consumer_of(job) == ebay_shares.OTHER:
+                try:
+                    usage = await ebay_shares.read_usage(connection, ebay_shares.other_window_start(now))
+                except ebay_shares.ShareRefused:
+                    raise LedgerRefused("SHARE_COUNTER_UNREADABLE") from None
+                if ebay_shares.other_left(usage) < 1:
+                    raise LedgerRefused("SHARE_USED")
             # Calls held for the asked-for claim are not for these callers.
             if remaining - held_back(remaining, now) < 1:
                 raise LedgerRefused("HELD_FOR_ASKED_FOR")

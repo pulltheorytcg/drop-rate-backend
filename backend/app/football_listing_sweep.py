@@ -62,7 +62,7 @@ from uuid import UUID, uuid4
 from .catalogue_asking import (
     HASH_NUMBER, NOT_THE_CARD, PARALLEL_WORDS, StopPass, Store, _print_runs, _season_in_text, _season_years,
 )
-from . import ebay_window
+from . import ebay_shares, ebay_window
 from .ebay_official_client import EbayApiError
 from .reference_asking_estimator import (
     _MULTI_RE, _number_parts, _text, _title_number, graded_trigger, listing_terms,
@@ -760,9 +760,22 @@ async def run_once(pool, actor, settings, *, client=None, stage=None, clock=_now
     except Exception as exc:  # noqa: BLE001 - an unreadable allowance means no Browse call (fail closed)
         return {"status": "SKIPPED", "stop_reason": "BROWSE_QUOTA_UNREADABLE", "error_class": type(exc).__name__}
     window_start = window["reset"] - timedelta(seconds=window["seconds"])
-    async with user_connection(pool, actor, "football-listing-sweep-" + str(uuid4())) as connection:
-        used = int(await connection.fetchval(USED_SQL, window_start, JOB) or 0)
-    budget, plan = plan_budget(window, used, share, now)
+    if ebay_shares.enabled():
+        # Fair shares (ebay_shares): football's guaranteed minimum in eBay's window, protected from
+        # the others until the release point, plus a quarter of what is released. Fail closed.
+        try:
+            async with user_connection(pool, actor, "football-listing-sweep-" + str(uuid4())) as connection:
+                usage = await ebay_shares.read_usage(connection, window_start)
+        except Exception:  # noqa: BLE001 - ShareRefused or the database: no call
+            return {"status": "SKIPPED", "stop_reason": "SHARE_COUNTER_UNREADABLE"}
+        budget, plan = ebay_shares.paced_allowance(ebay_shares.FOOTBALL, window, usage, now,
+                                                   pass_max_calls=PASS_MAX_CALLS, pace_seconds=LOOP_SECONDS)
+        plan["shares"] = ebay_shares.summary()
+        plan["reset"] = window["reset"].isoformat()
+    else:
+        async with user_connection(pool, actor, "football-listing-sweep-" + str(uuid4())) as connection:
+            used = int(await connection.fetchval(USED_SQL, window_start, JOB) or 0)
+        budget, plan = plan_budget(window, used, share, now)
     if budget < 1:
         return {"status": plan.get("reason") or "NO_ROOM", **plan}
     if stage is None:
