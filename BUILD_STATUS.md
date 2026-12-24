@@ -1,3 +1,11 @@
+## 24 December 2026 — Postage labels: Print label for a label bought in Shopify admin
+
+- **Owner request (24 Dec):** the label for order #1006 was bought in Shopify admin; it should still print from the app.
+- **What:** when a card is recorded as posted from Shopify's own fulfilment and the app has no bought label of its own, the order shows **Print label**. Printing looks up that exact fulfilment, checks it belongs to the order and contains the card, and serves its label document. Reads only: nothing is bought, no label row is written or counted. Same access rule as before (the card's seller or a founder), same allowed-hosts rule.
+- **No switch of its own:** only while `TCG_SHOPIFY_LABELS_ENABLED` is on. No schema change.
+- **Files:** `backend/app/shipping_labels.py`, `backend/app/shopify_shipping_labels.py`, `tests/test_label_print_shopify_bought.py`.
+- **Not covered by a real-database test:** the two columns added to the parcel read are exercised by the existing journey test, but the "posted from Shopify, then print" path is unit-tested with fakes only.
+
 ## 24 December 2026 — Comics: Marvel and DC only in the catalogue (switch off until released)
 
 - **Owner (24 Dec):** "with comics, lets only keep Marvel and DC comics, remove all the other excessive comics". Hidden, never deleted; no migration, no row changed.

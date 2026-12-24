@@ -79,6 +79,7 @@ from .shopify_shipping_labels import (
     ensure_label_api_version,
     poll_shopify_label_result,
     purchase_confirmed_shopify_label,
+    read_fulfilment_label_gid,
     read_shopify_label,
 )
 
@@ -238,6 +239,8 @@ REASONS: dict[str, tuple[str, str]] = {
     "LABEL_NOT_READY": ("The label is not ready to print yet.", "Try again in a moment."),
     "LABEL_UNAVAILABLE": ("The label could not be fetched from Shopify.",
                           "Try again in a moment. If it keeps failing, Drop Rate will send you the label."),
+    "NO_SHOPIFY_LABEL": ("Shopify has no postage label for this order.",
+                         "If you bought one somewhere else, print it from there."),
     "PRINT_FROM_SHOPIFY": ("This label was bought, but it can only be printed from Shopify admin.",
                            "Drop Rate will send you the label."),
 }
@@ -728,7 +731,8 @@ PARCEL_SQL = """
 select oi.id as order_item_id, oi.net_sale_minor, i.status as physical_status,
        p.product_type, i.grading_company, i.grade,
        sol.shopify_order_id, sol.shopify_line_item_id,
-       f.order_item_id is not null as already_posted, f.tracking_number as posted_tracking
+       f.order_item_id is not null as already_posted, f.tracking_number as posted_tracking,
+       f.shopify_fulfillment_gid as posted_fulfilment_gid, f.tracking_source as posted_source
 from tcg.order_items oi
 join tcg.inventory_items i on i.id=oi.inventory_id and i.owner_id=oi.owner_id
 join tcg.catalogue_products p on p.id=i.catalogue_id
@@ -760,6 +764,31 @@ def _posted_by_voided_label(item: Mapping[str, Any], latest: Mapping[str, Any] |
 
     return bool(latest is not None and latest["status"] == "VOIDED" and latest["tracking_number"]
                 and item["posted_tracking"] == latest["tracking_number"])
+
+
+def shopify_bought(parcel: Mapping[str, Any], order_item_id: UUID) -> dict[str, Any] | None:
+    """The posted line whose label was bought in Shopify admin, not through the app, or None.
+
+    True only when the card is recorded as posted from Shopify's own fulfilment
+    (the posting job's record) and the app has no bought label of its own for
+    the parcel. Used to offer Print label; it never leads to a purchase.
+    """
+
+    latest = parcel.get("latest")
+    if parcel.get("problem") != "ALREADY_POSTED" or (latest is not None and latest["status"] in LIVE_STATUSES):
+        return None
+    for item in parcel.get("items") or []:
+        if item["order_item_id"] == order_item_id and item.get("posted_source") == "SHOPIFY" \
+                and str(item.get("posted_fulfilment_gid") or "").startswith("gid://shopify/Fulfillment/"):
+            return dict(item)
+    return None
+
+
+def shopify_bought_view(item: Mapping[str, Any]) -> dict[str, Any]:
+    """Print label for a label bought in Shopify admin. No ids, no buyer details, no cost."""
+
+    return {"state": "PRINT", "can_get": False, "can_print": True, "bought_in_shopify": True,
+            "tracking_number": item.get("posted_tracking")}
 
 
 def _is_admin(access: Mapping[str, Any]) -> bool:
@@ -1267,6 +1296,9 @@ async def label_status(pool: Any, user_id: UUID, request_id: str, order_item_id:
     if latest is not None and latest["status"] in ("RESERVED", "SUBMITTED", "UNKNOWN"):
         latest = await _advance(pool, user_id, _is_admin(access), request_id, latest, client)
     live = latest is not None and latest["status"] in LIVE_STATUSES
+    outside = shopify_bought({**parcel, "latest": latest}, order_item_id)
+    if outside is not None:
+        return {"label": shopify_bought_view(outside)}
     return {"label": label_view(latest, problem=None if live else parcel["problem"])}
 
 
@@ -1300,13 +1332,25 @@ async def label_document(pool: Any, user_id: UUID, request_id: str, order_item_i
         access = await current_access_context(connection)
         parcel = await _load_parcel(connection, access, order_item_id)
     row = parcel["latest"]
-    if parcel["problem"] in ("EBAY_ORDER", "DROP_RATE_POSTS") or row is None or row["status"] != "PURCHASED":
+    outside = shopify_bought(parcel, order_item_id)
+    if outside is not None:
+        # Bought in Shopify admin: there is no row of ours, so nothing is counted or changed.
+        row = {"id": order_item_id, "shopify_label_gid": None}
+    elif parcel["problem"] in ("EBAY_ORDER", "DROP_RATE_POSTS") or row is None or row["status"] != "PURCHASED":
         raise _refuse("LABEL_NOT_READY")
-    if not row["shopify_label_gid"]:
+    elif not row["shopify_label_gid"]:
         raise _refuse("PRINT_FROM_SHOPIFY")
     settings = label_settings()
     try:
-        label = await read_shopify_label(client or _client(), row["shopify_label_gid"])
+        client = client or _client()
+        label_gid = row["shopify_label_gid"]
+        if outside is not None:
+            label_gid = await read_fulfilment_label_gid(
+                client, outside["posted_fulfilment_gid"], order_reference=outside["shopify_order_id"],
+                line_reference=outside["shopify_line_item_id"])
+            if label_gid is None:
+                raise LabelRefused("NO_SHOPIFY_LABEL", 404)
+        label = await read_shopify_label(client, label_gid)
         if not settings.document_hosts:
             # Fail closed: with no allowed hosts the server fetches nothing. Log
             # only the host names Shopify used (never a full link) so the owner
@@ -1328,11 +1372,12 @@ async def label_document(pool: Any, user_id: UUID, request_id: str, order_item_i
         # Never log the link or the error text: both can carry buyer details.
         log.warning("SHIPPING_LABEL_DOCUMENT_UNAVAILABLE label_id=%s type=%s", row["id"], type(exc).__name__)
         raise _refuse("LABEL_UNAVAILABLE", 502) from exc
-    async with user_connection(pool, user_id, request_id) as connection:
-        await connection.execute(
-            """update tcg.shipping_label_purchases
-               set print_count=print_count+1,last_printed_at=clock_timestamp(),version=version+1,updated_at=now()
-               where id=$1 and status='PURCHASED'""", row["id"])
+    if outside is None:
+        async with user_connection(pool, user_id, request_id) as connection:
+            await connection.execute(
+                """update tcg.shipping_label_purchases
+                   set print_count=print_count+1,last_printed_at=clock_timestamp(),version=version+1,updated_at=now()
+                   where id=$1 and status='PURCHASED'""", row["id"])
     extension = documents[0]["format"].lower()
     return Response(content=content, media_type=DOCUMENT_TYPES[documents[0]["format"]], headers={
         "Cache-Control": "no-store, private",
@@ -1386,6 +1431,9 @@ async def to_ship_label_states(connection: asyncpg.Connection, access: Mapping[s
         latest = parcel["latest"]
         live = latest is not None and latest["status"] in LIVE_STATUSES
         if parcel["problem"] == "ALREADY_POSTED" and not live:
+            outside = shopify_bought(parcel, order_item_id)
+            if outside is not None:   # bought in Shopify admin: it can still be printed here
+                states[order_item_id] = shopify_bought_view(outside)
             continue
         states[order_item_id] = label_view(latest, problem=None if live else parcel["problem"])
     return states
