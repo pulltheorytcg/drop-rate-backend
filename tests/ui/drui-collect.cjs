@@ -209,6 +209,7 @@ function fixture({shell=true,collect=true,loadShell=true,loadCollect=true,drop=n
     assert.match(rule('.owner-item-quantity > button:first-of-type::before'),/content:"\+"/);
     assert.match(rule('.owner-item-quantity > button:last-of-type:not(:first-of-type)::before'),/content:"\\2212"/);
     assert.match(rule('.owner-item-quantity > button:last-of-type:not(:first-of-type)'),/order:1/);
+    assert.match(rule('.owner-item-quantity > button'),/width:44px!important;[^}]*height:44px!important/,'touch size');
     assert.match(rule('.owner-item-quantity > .owner-item-quantity-value'),/order:2/);
     const inv=read('owner-inventory.js');
     assert.ok(inv.includes('add.setAttribute("aria-label", "Add another copy")')&&inv.includes('remove.setAttribute("aria-label", "Remove this copy")'));
