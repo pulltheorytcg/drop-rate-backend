@@ -46,13 +46,14 @@ window.DropRateReferenceValue = Object.freeze({
     return figure;
   },
   // Football (20 Dec 2026): the football_price object the API sends beside a raw football copy or
-  // scan suggestion with no value: its exact printing's figure from UK listings, three or more
-  // sellers. Display only, like the estimate: marketMinor and recommendedMinor never read it.
+  // scan suggestion with no value: its exact printing's figure from UK listings. The server sends it
+  // only when it meets the minimum-seller count in force (TCG_FOOTBALL_MIN_SELLERS, 3 or 2; 24 Dec
+  // 2026); never fewer than two here. Display only: marketMinor and recommendedMinor never read it.
   footballFigure(source) {
     const figure = source?.football_price;
     if (!figure || figure.price_kind !== "FOOTBALL_LISTING_PRICE" || figure.use !== "DISPLAY_ONLY_NOT_A_MARKET_PRICE"
       || figure.currency !== "GBP" || !Number.isSafeInteger(figure.estimate_minor) || figure.estimate_minor <= 0
-      || !Number.isSafeInteger(figure.seller_count) || figure.seller_count < 3) return null;
+      || !Number.isSafeInteger(figure.seller_count) || figure.seller_count < 2) return null;
     const expires = Date.parse(figure.expires_at);
     if (!Number.isFinite(expires) || expires <= Date.now()) return null;
     return { ...figure, low_minor: figure.estimate_minor, high_minor: figure.estimate_minor };
