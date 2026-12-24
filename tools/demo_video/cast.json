@@ -1,0 +1,128 @@
+{
+  "_note": "Made-up demo data. The seller, buyers, orders, prices and money are invented. Card names, sets and numbers are real printings and match the pictures in pictures/ (checked by eye, 24 Dec 2026).",
+  "seller": {
+    "display_name": "Maya's Card Vault",
+    "email": "demo.seller@example.com",
+    "user_id": "00000000-0000-4000-8000-00000000d301",
+    "owner_id": "00000000-0000-4000-8000-00000000d302"
+  },
+  "currency": "GBP",
+  "cards": [
+    {
+      "key": "umbreon-vmax",
+      "name": "Umbreon VMAX",
+      "set": "Evolving Skies",
+      "number": "215/203",
+      "rarity": "Secret Rare",
+      "game": "POKEMON",
+      "language": "English",
+      "picture": "/demo-media/swsh_swsh7_215.webp",
+      "market_minor": 98500,
+      "condition": "Near Mint",
+      "inventory_id": "00000000-0000-4000-8000-0000000a0001",
+      "catalogue_id": "00000000-0000-4000-8000-0000000c0001"
+    },
+    {
+      "key": "rayquaza-vmax",
+      "name": "Rayquaza VMAX",
+      "set": "Evolving Skies",
+      "number": "218/203",
+      "rarity": "Secret Rare",
+      "game": "POKEMON",
+      "language": "English",
+      "picture": "/demo-media/swsh_swsh7_218.webp",
+      "market_minor": 41000,
+      "condition": "Near Mint",
+      "inventory_id": "00000000-0000-4000-8000-0000000a0002",
+      "catalogue_id": "00000000-0000-4000-8000-0000000c0002"
+    },
+    {
+      "key": "charizard-ex-151",
+      "name": "Charizard ex",
+      "set": "151",
+      "number": "199/165",
+      "rarity": "Special Illustration Rare",
+      "game": "POKEMON",
+      "language": "English",
+      "picture": "/demo-media/sv_sv03.5_199.webp",
+      "market_minor": 14500,
+      "condition": "Near Mint",
+      "inventory_id": "00000000-0000-4000-8000-0000000a0003",
+      "catalogue_id": "00000000-0000-4000-8000-0000000c0003"
+    },
+    {
+      "key": "mew-ex-151",
+      "name": "Mew ex",
+      "set": "151",
+      "number": "205/165",
+      "rarity": "Hyper Rare",
+      "game": "POKEMON",
+      "language": "English",
+      "picture": "/demo-media/sv_sv03.5_205.webp",
+      "market_minor": 2400,
+      "condition": "Near Mint",
+      "inventory_id": "00000000-0000-4000-8000-0000000a0004",
+      "catalogue_id": "00000000-0000-4000-8000-0000000c0004"
+    },
+    {
+      "key": "pikachu-151",
+      "name": "Pikachu",
+      "set": "151",
+      "number": "173/165",
+      "rarity": "Illustration Rare",
+      "game": "POKEMON",
+      "language": "English",
+      "picture": "/demo-media/sv_sv03.5_173.webp",
+      "market_minor": 3200,
+      "condition": "Near Mint",
+      "inventory_id": "00000000-0000-4000-8000-0000000a0005",
+      "catalogue_id": "00000000-0000-4000-8000-0000000c0005"
+    },
+    {
+      "key": "umbreon-ex-pre",
+      "name": "Umbreon ex",
+      "set": "Prismatic Evolutions",
+      "number": "161/131",
+      "rarity": "Special Illustration Rare",
+      "game": "POKEMON",
+      "language": "English",
+      "picture": "/demo-media/sv_sv08.5_161.webp",
+      "market_minor": 82000,
+      "condition": "Near Mint",
+      "inventory_id": "00000000-0000-4000-8000-0000000a0006",
+      "catalogue_id": "00000000-0000-4000-8000-0000000c0006"
+    },
+    {
+      "key": "arceus-vstar-gg",
+      "name": "Arceus VSTAR",
+      "set": "Crown Zenith Galarian Gallery",
+      "number": "GG70/GG70",
+      "rarity": "Secret Rare",
+      "game": "POKEMON",
+      "language": "English",
+      "picture": "/demo-media/swsh_swsh12.5_GG70.webp",
+      "market_minor": 6800,
+      "condition": "Near Mint",
+      "inventory_id": "00000000-0000-4000-8000-0000000a0007",
+      "catalogue_id": "00000000-0000-4000-8000-0000000c0007"
+    },
+    {
+      "key": "pikachu-vmax-vv",
+      "name": "Pikachu VMAX",
+      "set": "Vivid Voltage",
+      "number": "188/185",
+      "rarity": "Secret Rare",
+      "game": "POKEMON",
+      "language": "English",
+      "picture": "/demo-media/swsh_swsh4_188.webp",
+      "market_minor": 21000,
+      "condition": "Near Mint",
+      "inventory_id": "00000000-0000-4000-8000-0000000a0008",
+      "catalogue_id": "00000000-0000-4000-8000-0000000c0008"
+    }
+  ],
+  "story": {
+    "collector": "Maya opens her collection (7 cards, the Umbreon ex from Prismatic Evolutions is NOT in it yet), searches 'umbreon', opens Umbreon ex 161/131, sees its price, adds it; the collection now shows 8 cards and a higher total.",
+    "seller": "Maya puts Charizard ex 199/165 up for sale at GBP 145, then sees a paid order for Pikachu VMAX 188/185 from buyer 'J. Carter' (Leeds), gets and prints the postage label, and sees her balance / next payout."
+  }
+}
