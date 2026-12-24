@@ -892,6 +892,17 @@ async def daily_pass(pool,settings):
                     coverage_recorded=True
             except Exception as exc:
                 log.error('CARDTRADER_JAPANESE_GUIDES_FAILED %s',type(exc).__name__)
+            # Japanese-language figures for Japanese rows showing a mixed Cardmarket guide
+            # (24 Dec 2026). Off unless TCG_JAPANESE_LANGUAGE_PRICES_ENABLED; dry run unless its
+            # apply switch; hourly by its own receipt; never stops the rest of this pass.
+            try:
+                from .japanese_language_prices import maintenance_pass as japanese_language_pass
+                japanese_language=await japanese_language_pass(pool,actor,settings)
+                if japanese_language and japanese_language.get('writes_applied'):
+                    await record_coverage_safely(pool,actor)
+                    coverage_recorded=True
+            except Exception as exc:
+                log.error('JAPANESE_LANGUAGE_PRICES_FAILED %s',type(exc).__name__)
             # Drop Rate's own rules-verified 04:00 UK catalogue values.
             # This runs inside the existing worker lock/capacity guard and
             # never mutates founder/consignor inventory or Shopify directly.

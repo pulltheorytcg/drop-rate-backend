@@ -20,6 +20,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from . import english_display
+from . import japanese_language_display
 from .access_control import current_access_context, require_platform_admin_request
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
@@ -1293,7 +1294,7 @@ async def products(request: Request, user: Annotated[AuthenticatedUser, Depends(
             try:
                 async with connection.transaction():
                     query, params = product_query(**query_options, reference_snapshot=snapshot)
-                    rows = await connection.fetch(query, *params)
+                    rows = await connection.fetch(japanese_language_display.scoped_query(query), *params)
             except Exception as exc:
                 # A query-shape change or failed typed input cast must leave the
                 # ordinary live query usable within this same authorized snapshot.
