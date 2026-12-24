@@ -16,6 +16,9 @@ function fixture({shell=true,shop=true,loadShell=true,loadShop=true,api=null}={}
   w.matchMedia=()=>({matches:false,addEventListener(){}});
   // jsdom runs queued frames after close() and trips over the closed window; nothing here needs a frame.
   w.requestAnimationFrame=()=>0;w.cancelAnimationFrame=()=>{};
+  // Windows the page opens: each records where it was sent and whether it was closed.
+  w.__tabs=[];w.__noWindow=false;
+  w.open=(url,target)=>{if(w.__noWindow)return null;const tab={first:url,target,went:null,closed:false,opener:w,location:{replace(to){tab.went=to;}},close(){tab.closed=true;}};w.__tabs.push(tab);return tab;};
   w.Element.prototype.animate=()=>({finished:new Promise(()=>{}),cancel(){}});
   if(shell)doc.body.dataset.druiShell='on';
   if(shop)doc.body.dataset.druiShop='on';
@@ -97,9 +100,51 @@ const openShop=async f=>{f.doc.querySelector('[data-drui-bar="shop"]').click();a
     adds()[0].click();adds()[1].click();adds()[2].click();adds()[2].click();
     assert.equal(foot.hidden,false);assert.equal(pay.textContent,'Checkout · 2 items · £81.50');
     assert.deepEqual(adds().map(n=>n.textContent),['Added','Added','Add']);
-    // jsdom cannot navigate: the page asks for the link and nothing else is posted anywhere.
+    // The page asks for the link and nothing else is posted anywhere.
     pay.click();await tick();
     assert.deepEqual(JSON.parse(f.run('JSON.stringify(shopCalls)')).filter(c=>c[0]==='POST'),[['POST','/api/v1/shop/checkout','{"variant_ids":["5","6"]}']]);
+    // Checkout opens in its own window, blank first and then the store's cart; the app stays on its own page.
+    assert.equal(f.w.__tabs.length,1);
+    assert.deepEqual([f.w.__tabs[0].first,f.w.__tabs[0].target,f.w.__tabs[0].went,f.w.__tabs[0].opener,f.w.__tabs[0].closed],['about:blank','_blank','https://droprate.co.uk/cart/5:1,6:1',null,false]);
+    assert.equal(f.w.location.href,'https://example.test/owner');
+    const waiting=foot.querySelector('.drui-shop-waiting'),again=waiting.querySelector('a');
+    assert.equal(waiting.hidden,false);assert.equal(pay.hidden,true);
+    assert.equal(again.getAttribute('href'),'https://droprate.co.uk/cart/5:1,6:1');assert.equal(again.rel,'noopener noreferrer');
+    // "Keep shopping" brings the Checkout button back with the basket as it was.
+    [...waiting.querySelectorAll('button')].find(n=>n.textContent==='Keep shopping').click();
+    assert.equal(waiting.hidden,true);assert.equal(pay.hidden,false);assert.equal(again.hasAttribute('href'),false);
+    assert.equal(pay.textContent,'Checkout · 2 items · £81.50');
+    f.close();checks++;
+  }
+  { // The browser gives no window: no error, the panel shows, and the plain link is the way in.
+    const f=fixture({api:async url=>url.endsWith('/listings')?{items:ITEMS,store:'https://droprate.co.uk'}:{checkout_url:'https://droprate.co.uk/cart/5:1'}});
+    await openShop(f);
+    f.w.__noWindow=true;
+    f.doc.querySelector('.drui-shop-add').click();
+    f.doc.querySelector('.drui-shop-checkout .drui-button--main').click();await tick();
+    const waiting=f.doc.querySelector('.drui-shop-waiting');
+    assert.equal(waiting.hidden,false);
+    assert.equal(waiting.querySelector('a').getAttribute('href'),'https://droprate.co.uk/cart/5:1');
+    assert.match(f.doc.querySelector('.drui-shop-status').textContent,/Open checkout again/);
+    f.close();checks++;
+  }
+  { // "I've finished": the server is asked again. Sold cards leave the basket; unsold ones stay, and nothing is claimed.
+    let sold=false;
+    const f=fixture({api:async url=>{if(url.endsWith('/listings'))return {items:sold?ITEMS.slice(1):ITEMS,store:'https://droprate.co.uk'};if(sold)throw new Error('Some items in your basket have just sold. They have been removed.');return {checkout_url:'https://droprate.co.uk/cart/5:1'};}});
+    await openShop(f);
+    f.doc.querySelector('.drui-shop-add').click();
+    const pay=f.doc.querySelector('.drui-shop-checkout .drui-button--main');
+    pay.click();await tick();
+    const waiting=f.doc.querySelector('.drui-shop-waiting');
+    const finish=()=>[...waiting.querySelectorAll('button')].find(n=>n.textContent==="I've finished").click();
+    finish();await tick();await tick();
+    assert.equal(waiting.hidden,true);
+    assert.match(f.doc.querySelector('.drui-shop-status').textContent,/basket is still here/);
+    assert.equal(pay.textContent,'Checkout · 1 item · £61.50');
+    pay.click();await tick();sold=true;finish();await tick();await tick();
+    assert.match(f.doc.querySelector('.drui-shop-status').textContent,/have sold were taken out/);
+    assert.equal(f.doc.querySelector('.drui-shop-checkout').hidden,true);
+    assert.deepEqual(names(f),['Kid & Killer EB01-003','Moltres 014/094']);
     f.close();checks++;
   }
   { // A link that is not the store's cart is never opened; the basket stays.
@@ -109,6 +154,9 @@ const openShop=async f=>{f.doc.querySelector('[data-drui-bar="shop"]').click();a
     f.doc.querySelector('.drui-shop-checkout .drui-button--main').click();await tick();await tick();
     assert.match(f.doc.querySelector('.drui-shop-status').textContent,/could not be opened/);
     assert.equal(f.doc.querySelector('.drui-shop-checkout').hidden,false);
+    // The blank window is closed without ever being sent anywhere, and no checkout-open panel shows.
+    assert.deepEqual([f.w.__tabs.length,f.w.__tabs[0].went,f.w.__tabs[0].closed],[1,null,true]);
+    assert.equal(f.doc.querySelector('.drui-shop-waiting').hidden,true);
     f.close();checks++;
   }
   { // An item that sold while in the basket: refused, removed from the basket, and said plainly.

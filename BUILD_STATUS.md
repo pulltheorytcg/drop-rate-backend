@@ -1,3 +1,15 @@
+## 24 December 2026 — Shop checkout opens in its own window; the app stays open (inside `TCG_UI_SHOP_ENABLED`)
+
+- **Owner request (23–24 Dec):** checkout "through the app, same process as Shopify's".
+- **Before:** pressing Checkout in the in-app Shop (#1698) sent the whole app to the store's cart address, so the buyer left the app.
+- **Now:** Shopify's checkout opens in its own window. The app stays on the Shop with the basket and shows "Checkout is open" with three choices: I've finished, Open checkout again, Keep shopping. "I've finished" asks the server again and takes sold cards out of the basket. The window is opened blank in the tap and sent to the store only after the link is checked; a link that is not the store's cart closes it. If the browser gives no window, a plain link to the same checkout is offered.
+- **Unchanged:** the server still builds the link and checks stock; payment is entered only on Shopify; orders still arrive only by Shopify's verified webhook. The app records nothing about a checkout and never says an order was placed. No new switch, setting, endpoint or migration.
+- **Shopify Checkout Kit not used, on purpose:** its web version (4.1.0, read 24 Dec) also opens checkout in a new tab or popup, not inside the page, and it would need either a script from Shopify's CDN (the page policy allows only this app's own scripts) or a vendored build. Same result for the buyer with no new dependency. Its order-complete event is the one thing given up; revisit if the app should show "order placed" itself.
+- **Also fixed:** "Show more" showed when there was nothing more to show (fault from #1698).
+- **Files:** `backend/app/static/drui-shop.js`, `drui-shop.css`; tests `tests/ui/drui-shop.cjs`, `tests/test_ui_shop.py`; new offline browser check `tests/ui/drui-shop-browser.py` (not in CI).
+- **Checked here:** the offline browser check in Chromium at 390 px and 1,440 px with a stand-in checkout page: no failures. **Not checked:** real Shopify checkout, a real purchase, the owner's iPhone (Safari and the Home Screen app), whether `TCG_UI_SHOP_ENABLED` is on in production.
+- **eBay:** not part of this. The owner's "should also work for sales made via eBay" is unanswered (same posting steps for eBay orders, or eBay-listed cards in the Shop).
+
 ## 23 December 2026 — Postage labels: buy the buyer's chosen service when Shopify's codes are unknown (built, OFF)
 
 - **Why:** the Print label button (built 2 Dec, `TCG_SHOPIFY_LABELS_ENABLED`, off) was blocked on Shopify's carrier and service codes. Shopify publishes no list of them and they cannot be read through the API.
