@@ -460,6 +460,8 @@ def price_columns(entry: str, shared: bool = False) -> str:
               then 'Raw · Drop Rate internally calculated standard-card value (not sold)'
             when {entry}.market_quotes->0->>'source'='TCGCSV_TCGPLAYER_CATALOGUE'
               then 'Raw · TCGplayer US guide · GBP converted'
+            when {entry}.market_quotes->0->>'source'='CARDTRADER_JAPANESE_ASKING'
+              then 'Raw · Japanese · CardTrader Japanese-language asking'
             when {entry}.market_quotes->0->>'valuation_role'='MIXED_NON_ENGLISH_REFERENCE'
               then 'Raw · Cardmarket Non-English regional guide (Japanese language not verified)'
             when {entry}.market_quotes->0->>'source' in ('CARDMARKET_BULK_SINGLES','CARDMARKET_CATALOGUE','POKEWALLET_POKEMON_CARDMARKET_CATALOGUE') then 'Raw · Cardmarket mixed-language guide'
@@ -468,6 +470,7 @@ def price_columns(entry: str, shared: bool = False) -> str:
         case when v.market_value_minor is not null then v.valuation_source
              when {entry}.reference_value_minor is not null then case when {entry}.source_kind='SEALED_REFERENCE' then 'CARDMARKET_BULK'
                when {entry}.market_quotes->0->>'source'='TCGCSV_TCGPLAYER_CATALOGUE' then 'TCGCSV_TCGPLAYER_CATALOGUE'
+               when {entry}.market_quotes->0->>'source'='CARDTRADER_JAPANESE_ASKING' then 'CARDTRADER_JAPANESE_ASKING'
                when {entry}.market_quotes->0->>'source'='DROP_RATE_COMPUTED_MARKET_V1' then 'DROP_RATE_COMPUTED_MARKET_V1'
                when {entry}.market_quotes->0->>'source'='CARDMARKET_BULK_SINGLES' then 'CARDMARKET_BULK_SINGLES'
                when {entry}.market_quotes->0->>'source'='CARDMARKET_CATALOGUE' then 'CARDMARKET_CATALOGUE'

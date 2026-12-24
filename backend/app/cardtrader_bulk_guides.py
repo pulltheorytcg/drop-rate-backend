@@ -265,9 +265,16 @@ def confirmed_single_unit(row, counts, *, verified_single_blueprint=False):
     return False
 
 
+# Offer languages each guide may count. English is the default; the Japanese
+# pass (cardtrader_japanese_guides.py) asks for Japanese offers only.
+OFFER_LANGUAGES = {"en": frozenset({"en", "english"}),
+                   "jp": frozenset({"jp", "ja", "japanese"})}
+
+
 def eligible_seller_offers(rows, blueprint_id, expansion_id, *, diagnostics=None,
-                           verified_single_blueprint=False):
+                           verified_single_blueprint=False, offer_language="en"):
     """Return eligible rows; GBP-normalised seller deduplication happens later."""
+    accepted_languages = OFFER_LANGUAGES[offer_language]
     offers = []
     all_signatures = set()
     counts = defaultdict(int)
@@ -302,8 +309,11 @@ def eligible_seller_offers(rows, blueprint_id, expansion_id, *, diagnostics=None
                if any(flag in str(key).lower() for flag in ("signed", "altered", "proxy"))):
             counts["signed_or_altered"] += 1
             continue
-        if any(str(value).strip().casefold() not in {"en", "english"}
-               for key, value in properties.items() if "language" in str(key).lower()):
+        languages = [str(value).strip().casefold() for key, value in properties.items()
+                     if "language" in str(key).lower()]
+        if any(value not in accepted_languages for value in languages) or (
+                offer_language != "en" and not languages):
+            # A non-English guide needs the offer to state its language.
             counts["different_language"] += 1
             continue
         price = _price(row)
@@ -327,10 +337,12 @@ def eligible_seller_offers(rows, blueprint_id, expansion_id, *, diagnostics=None
 
 
 async def asking_guide(ref, blueprint_id, expansion_id, rows, fx_provider, observed,
-                       fx_cache, *, diagnostics=None, verified_single_blueprint=False):
+                       fx_cache, *, diagnostics=None, verified_single_blueprint=False,
+                       offer_language="en"):
     offers = eligible_seller_offers(rows, blueprint_id, expansion_id,
                                     diagnostics=diagnostics,
-                                    verified_single_blueprint=verified_single_blueprint)
+                                    verified_single_blueprint=verified_single_blueprint,
+                                    offer_language=offer_language)
     if len(offers) < MIN_SELLERS:
         return None
     per_seller = {}

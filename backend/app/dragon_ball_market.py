@@ -436,6 +436,14 @@ async def refresh_dragon_ball_prices(pool, actor, fx, *, cardtrader_client=None)
         exact_outcomes = {}
         if exact_report.get('status') != 'DISABLED':
             report['exact_printings'] = exact_report
+        # Pre-release stamped printings (Fusion World Release Event Packs, Masters "_PR") through
+        # CardTrader's pre-release expansions. Off: ({}, DISABLED) and nothing below changes.
+        from . import prerelease_printing_guides as prerelease
+        pre_links, pre_report = await prerelease.links_for(
+            references, singles, packaging, client=cardtrader_client)
+        pre_outcomes = {}
+        if pre_report.get('status') != 'DISABLED':
+            report['prerelease_printings'] = {k: v for k, v in pre_report.items() if k != 'keep_stored'}
         jp_references = [ref for ref in references if ref['language']=='Japanese']
         jp_fb01_refs = [ref for ref in jp_references if ref['set_id']=='584001']
         jp_multiset_refs = [ref for ref in jp_references if ref['set_id']!='584001']
@@ -462,7 +470,8 @@ async def refresh_dragon_ball_prices(pool, actor, fx, *, cardtrader_client=None)
                           japanese_multiset_matched=len(multi_matches),
                           japanese_multiset_by_release=regional_coverage_report(
                               jp_multiset_refs,multi_matches,prices))
-        if references and not matches and not jp_matches and not multi_matches and not exact_links:
+        if (references and not matches and not jp_matches and not multi_matches and not exact_links
+                and not pre_links):
             raise ValueError('No unambiguous Cardmarket Dragon Ball release matches')
         conversion = await fx.quote(base_currency='EUR',quote_currency='GBP',at=observed)
         values = []
@@ -522,6 +531,24 @@ async def refresh_dragon_ball_prices(pool, actor, fx, *, cardtrader_client=None)
                         None,None,None,now,now+timedelta(days=1),
                         ref['name'],ref['set_id'],ref['card_number'],ref['set_name']))
                     continue
+            pre_link = pre_links.get((ref['provider'], ref['language'], ref['provider_id']))
+            if pre_link is not None:
+                # Same product as an older match: kept and marked. Another product: no price.
+                quotes, outcome = prerelease.reconcile(
+                    ref, quotes, pre_link,
+                    prices.get(str(pre_link['product']['idProduct'])), observed, conversion)
+                pre_outcomes[outcome] = pre_outcomes.get(outcome, 0) + 1
+                if outcome == 'disagree':
+                    values.append((ref['provider'],ref['system_code'],ref['language'],ref['provider_id'],[],
+                        None,None,None,now,now+timedelta(days=1),
+                        ref['name'],ref['set_id'],ref['card_number'],ref['set_name']))
+                    continue
+            elif (pre_report.get('keep_stored') and not quotes and prerelease.in_scope(ref)
+                    and ref.get('existing_match_basis') == prerelease.MATCH_BASIS):
+                # The rule is on but could not run (bulk hold, CardTrader and its stored copy
+                # unavailable): no data is not negative evidence. Keep the stored row as it is.
+                pre_outcomes['kept_stored'] = pre_outcomes.get('kept_stored', 0) + 1
+                continue
             if (not quotes and ref['set_id'] in failed_bridge_sets and
                     ref.get('existing_match_basis') == BRIDGE_BASIS):
                 # Provider failure is not negative evidence. Preserve the
@@ -538,12 +565,19 @@ async def refresh_dragon_ball_prices(pool, actor, fx, *, cardtrader_client=None)
                 ref['name'],ref['set_id'],ref['card_number'],ref['set_name']))
         if exact_links:
             exact_outcomes['withheld_shared_product'] = exact.withhold_shared(values, now)
+        if pre_links:
+            pre_outcomes['withheld_shared_product'] = prerelease.withhold_shared(values, now)
         for start in range(0,len(values),100):
             async with user_connection(pool,actor,str(uuid4())) as connection:
                 await connection.executemany(WRITE_SQL,values[start:start+100])
         report['priced'] = sum(v[5] is not None for v in values)
         if exact_outcomes:
             report['exact_printings']['outcomes'] = dict(sorted(exact_outcomes.items()))
+        if pre_outcomes and 'prerelease_printings' in report:
+            report['prerelease_printings']['outcomes'] = dict(sorted(pre_outcomes.items()))
+            report['prerelease_printings']['priced'] = sum(
+                v[5] is not None and any(q.get('exact_printing_route') == prerelease.ROUTE for q in v[4])
+                for v in values)
         if 'cardtrader_masters_bridge' in report:
             report['cardtrader_masters_bridge']['priced'] = sum(
                 v[5] is not None and (v[1], v[3]) in bridged for v in values)
