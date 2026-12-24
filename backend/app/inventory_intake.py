@@ -10,12 +10,13 @@ import asyncpg
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 
+from . import comic_scope
 from .ownership import current_owner as _owner
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
 from .schemas import ManualCatalogueCreate, ManualInventoryCreate
 from .physical_state import validate_physical_state
-from .access_control import require_platform_admin_request
+from .access_control import current_access_context, require_platform_admin_request
 from .allowed_sports import NOT_ALLOWED as SPORT_NOT_ALLOWED, sport_allowed
 from .owner_portal_api import OwnerGradedCertificateIntakeRequest, owner_graded_certificate_intake
 
@@ -277,6 +278,12 @@ async def search_catalogue(
         # English names find Japanese cards too (19 Dec 2026; english_display, switch off by default).
         from . import english_display
         english_ids, english_exact = await english_display.catalogue_search_ids(connection, query)
+        # Comics outside Marvel and DC (comic_scope, default off). Founders still find them.
+        comics_clause, comics_params = "", []
+        if comic_scope.enabled():
+            access = await current_access_context(connection)
+            if access["access_role"] != "PLATFORM_ADMIN":
+                comics_clause, comics_params = " and " + comic_scope.search_clause(7), [access["owner_id"]]
         rows = await connection.fetch(
             """
             select
@@ -301,7 +308,7 @@ async def search_catalogue(
                     or strpos(lower(coalesce(p.rarity, '')), lower(search.term)) > 0
                     or strpos(lower(coalesce(p.language, '')), lower(search.term)) > 0
                 )
-            ))
+            ))""" + comics_clause + """
             order by
                 case
                     when lower(coalesce(p.card_number, '')) = any($2::text[]) then 0
@@ -317,6 +324,7 @@ async def search_catalogue(
             limit,
             english_ids,
             english_exact,
+            *comics_params,
         )
         rows = await english_display.overlay(connection, [dict(row) for row in rows], catalogue_field="id")
         return jsonable_encoder({"items": [dict(row) for row in rows]})

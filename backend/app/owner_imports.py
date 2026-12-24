@@ -13,11 +13,12 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.encoders import jsonable_encoder
 
+from . import comic_scope
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
-from .import_catalogue_search import CATALOGUE_SEARCH_SQL, search_tokens
+from .import_catalogue_search import CATALOGUE_SEARCH_SQL, MARVEL_DC_SEARCH_SQL, search_tokens
 
-from .access_control import require_owner_portal_request
+from .access_control import current_access_context, require_owner_portal_request
 from .owner_auto_imports import (
     upload_collection, add_recognised, cancel_import, confirm_candidate, skip_candidate, treat_as_new_copy,
 )
@@ -60,7 +61,11 @@ async def search_existing_catalogue_for_import(
     async with user_connection(
         request.app.state.db_pool, user.user_id, request.state.request_id,
     ) as connection:
-        rows = await connection.fetch(CATALOGUE_SEARCH_SQL, term, product_type, tokens)
+        if comic_scope.enabled():
+            access = await current_access_context(connection)
+            rows = await connection.fetch(MARVEL_DC_SEARCH_SQL, term, product_type, tokens, access["owner_id"])
+        else:
+            rows = await connection.fetch(CATALOGUE_SEARCH_SQL, term, product_type, tokens)
     return jsonable_encoder({"items": [dict(row) for row in rows]})
 
 

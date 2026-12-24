@@ -48,7 +48,7 @@ from .book_catalogue import with_book_details
 from .catalogue_collectibles import with_collectible_details
 from .catalogue_browse_groups import group_predicate, validate_browse_group
 from .r2_media import with_signed_mirror
-from . import browse_order, browse_pictures, catalogue_r2_live, catalogue_shown_prices, r2_first_service
+from . import browse_order, browse_pictures, catalogue_r2_live, catalogue_shown_prices, comic_scope, r2_first_service
 from .catalogue_r2_cache import (
     delivery_enabled, price_joins_with_snapshot, read_reference_snapshot, reference_scope,
     source_cte_with_snapshot,
@@ -684,6 +684,11 @@ async def games(request: Request, user: Annotated[AuthenticatedUser, Depends(req
     for system,game in (("COMICS","Comics"),("MANGA","Manga"),("SPORTS_CARDS","Sports"),("FIGURES","Figures")):
         if not any(item["system_code"]==system for item in items):
             items.append({"system_code":system,"game":game,"languages":[],"products":0,"sets":0})
+    if comic_scope.enabled():
+        # The Indie and Other tiles are not offered (comic_scope.py).
+        for item in items:
+            if item["system_code"] == "COMICS":
+                item["hidden_browse_groups"] = list(comic_scope.HIDDEN_BROWSE_GROUPS)
     return jsonable_encoder({"items": items})
 
 
@@ -1299,7 +1304,8 @@ async def products(request: Request, user: Annotated[AuthenticatedUser, Depends(
                 bounded = None
             rows = await catalogue_r2_live.fetch(connection, query, params, live,
                                                  shared_keys=tuple(shared) if sql_sort in ('value_desc', 'value_asc') else (),
-                                                 bounded=bounded, **live_scope)
+                                                 bounded=bounded,
+                                                 **({"exact_keys": True} if sql_keys is not None else {}), **live_scope)
         t_sql = time.perf_counter()
         rows = await decorate_rows(connection, rows, shared_in_sql=sql_sort in ('value_desc', 'value_asc'),
                                    page_limit=sql_limit)
