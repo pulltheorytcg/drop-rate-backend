@@ -515,9 +515,14 @@ order by o.placed_at, oi.id
 limit $1
 """
 
+# The same waiting line, asked about on its own (a seller has just opened it).
+AWAITING_ONE_SQL = AWAITING_POSTING_SQL.replace("\norder by o.placed_at", "\n  and oi.id=$2\norder by o.placed_at")
+assert AWAITING_ONE_SQL != AWAITING_POSTING_SQL
+
 
 async def detect_posted_from_shopify(pool: Any, actor_user_id: UUID, request_id: str, *, limit: int = 50,
-                                     client: ShopifyAdminClient | None = None) -> dict[str, int]:
+                                     client: ShopifyAdminClient | None = None,
+                                     only_item: UUID | None = None) -> dict[str, int]:
     """Record "posted" automatically once Shopify has a label / fulfilment for the line.
 
     Owner decision 29 Nov 2026: when a label is produced, the tracking is
@@ -528,7 +533,8 @@ async def detect_posted_from_shopify(pool: Any, actor_user_id: UUID, request_id:
 
     async with user_connection(pool, actor_user_id, request_id) as connection:
         await require_platform_admin(connection)
-        waiting = await connection.fetch(AWAITING_POSTING_SQL, limit)
+        waiting = (await connection.fetch(AWAITING_ONE_SQL, 1, only_item) if only_item is not None
+                   else await connection.fetch(AWAITING_POSTING_SQL, limit))
     counts = {"waiting": len(waiting), "posted": 0, "unavailable": 0}
     client = client or _client()
     if client is None:
