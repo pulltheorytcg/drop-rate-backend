@@ -132,3 +132,8 @@ body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-ac
 body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-remote-check{min-height:44px!important;padding:0 4px!important;background:none!important;border:0!important;box-shadow:none!important;color:var(--drui-action)!important;font-weight:600!important}
 body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-remote-status{order:6;font-size:13px!important}
 body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item[data-drui-sell-card="posted"] .owner-dispatch-posting{padding-top:2px!important}
+/* Postage label area (24 Dec): the label sits under the order details as the one main action. */
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-label-box{order:4;border:1px solid var(--drui-line)!important;border-radius:12px!important;background:var(--drui-surface)!important;padding:14px!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-label-box .owner-label-button{width:100%;background:var(--drui-action)!important;color:#ffffff!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item[data-label-route="app"] .owner-dispatch-posting-form,body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item[data-label-route="app"] .owner-dispatch-posting-help{display:none!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item[data-label-route="app"] .owner-dispatch-fulfill{background:var(--drui-surface)!important;color:var(--drui-ink)!important;border:1px solid var(--drui-line)!important;box-shadow:none!important}

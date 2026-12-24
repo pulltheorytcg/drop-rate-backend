@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from .api import router
 from .asset_versions import VersionedHTMLResponse as HTMLResponse  # /assets links get content fingerprints
-from .ui_shell import stamp_public, stamp_shell
+from .ui_shell import mark_postage_labels, stamp_public, stamp_shell
 from .settings import _failsafe_boolean
 from .asset_versions import VersionedStaticFiles, asset_cache_control
 from .http_compression import CompressTextMiddleware
@@ -105,7 +105,8 @@ from .owner_portal_api import router as owner_portal_api_router
 from .owner_portal_finance import router as owner_portal_finance_router
 from .owner_fulfillment import router as owner_fulfillment_router
 from .order_posting import admin_router as order_posting_admin_router, router as order_posting_router
-from .shipping_labels import admin_router as shipping_labels_admin_router, router as shipping_labels_router
+from .shipping_labels import (admin_router as shipping_labels_admin_router, labels_enabled as postage_labels_enabled,
+                              router as shipping_labels_router)
 from .order_status import admin_router as order_status_admin_router
 from .order_labels import admin_router as order_labels_admin_router, router as order_labels_router
 from .owner_onboarding import router as owner_onboarding_router
@@ -706,12 +707,12 @@ def create_app() -> FastAPI:
 
     @app.get("/owner", include_in_schema=False)
     async def owner_portal() -> HTMLResponse:
-        return HTMLResponse(stamp_shell(
+        return HTMLResponse(mark_postage_labels(stamp_shell(
             (STATIC_DIR / "owner.html").read_text(encoding="utf-8"),
             enabled=getattr(settings, "ui_shell_enabled", False),
             shop=ui_shop_enabled(),
             collect=getattr(settings, "ui_collect_enabled", False),
-            sell=getattr(settings, "ui_sell_enabled", False)))
+            sell=getattr(settings, "ui_sell_enabled", False)), enabled=postage_labels_enabled()))
 
     @app.get("/owner/join", include_in_schema=False)
     async def owner_join() -> HTMLResponse:

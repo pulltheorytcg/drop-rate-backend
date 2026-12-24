@@ -227,7 +227,10 @@ REASONS: dict[str, tuple[str, str]] = {
     "NOT_UK": ("This order is going outside the UK, which needs customs forms.", MANUAL_NEXT),
     "SHARED_PARCEL": ("This order has cards from more than one sender, and Shopify has them as one parcel.",
                       MANUAL_NEXT),
-    "SHOPIFY_REFUSED": ("Shopify refused to make the label. Nothing was bought.", MANUAL_NEXT),
+    "SHOPIFY_REFUSED": ("Shopify refused to make the label. Nothing was bought.",
+                        "Tap Try again. If it fails again, post it the usual way and tell Drop Rate."),
+    "SHOPIFY_LABELS_NOT_READY": ("Label buying is not switched on in the Shopify store yet. Nothing was bought.",
+                                 "Drop Rate has been told. Post this one the usual way, then tap Mark as posted."),
     "PURCHASE_FAILED": ("The label could not be bought. Nothing was charged.",
                         "Tap Try again. If it fails again, Drop Rate will send you the label."),
     "UNCLEAR": ("We could not confirm whether the label was bought. Drop Rate has been told and is checking.",
@@ -1196,6 +1199,7 @@ async def get_label(pool: Any, user_id: UUID, request_id: str, order_item_id: UU
     except LabelPurchaseRefused as exc:
         shopify_code = (exc.codes or ["UNKNOWN"])[0]
         code = "SERVICE_NOT_OFFERED" if shopify_code in ("RATES_NOT_FOUND", "CARRIER_NOT_SUPPORTED") \
+            else "SHOPIFY_LABELS_NOT_READY" if shopify_code == "TERMS_OF_SERVICE_NOT_ACCEPTED" \
             else "SHOPIFY_REFUSED"
         log.warning("SHIPPING_LABEL_REFUSED_BY_SHOPIFY label_id=%s codes=%s", row["id"], ",".join(exc.codes))
         row = await _move(pool, user_id, request_id, row["id"], ("RESERVED",), "FAILED", failure_code=code) or row

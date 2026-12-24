@@ -12,3 +12,5 @@
 .owner-label-address .owner-label-note,.owner-label-address .owner-label-message,.owner-label-address button{grid-column:1/-1}
 .owner-label-message{margin:0;font-size:.85rem;color:#a3261d}
 @media(max-width:750px){.owner-label-address{grid-template-columns:1fr}.owner-label-button{width:100%}}
+.owner-dispatch-item[data-label-route="app"] .owner-dispatch-posting-form,.owner-dispatch-item[data-label-route="app"] .owner-dispatch-posting-help{display:none!important}
+.owner-posting-address{margin-bottom:16px}

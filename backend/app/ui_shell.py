@@ -76,3 +76,15 @@ def stamp_public(html: str, *, enabled: bool, kind: str) -> str:
     classes = ((body.group(1) or "") + f" drui-public-{kind}").strip()
     marked = html[:body.start()] + f'<body class="{classes}" data-drui-public="on">' + html[body.end():]
     return marked.replace("</head>", _PUBLIC_STYLES + "</head>", 1)
+
+
+def mark_postage_labels(html: str, *, enabled: bool) -> str:
+    """Tell the owner page that postage labels are switched on, or return it unchanged.
+
+    The page only asks for the posting address when this mark is present, so an
+    account sees no new request and no new form while labels are off.
+    """
+
+    if not enabled or html.count("<body ") != 1:
+        return html
+    return html.replace("<body ", '<body data-postage-labels="on" ', 1)
