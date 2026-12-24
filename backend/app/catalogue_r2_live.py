@@ -502,6 +502,11 @@ async def fetch(connection, query, params, snapshot, *, shared_keys=(), bounded=
     live_query=comic_scope.scoped_query(query) if hide_comics else query
     if hide_comics and bounded is not None:
         bounded=(comic_scope.scoped_query(bounded[0]),bounded[1])
+    # Japanese-language figures over mixed guides (japanese_language_prices.py): off = unchanged text.
+    from .japanese_language_display import scoped_query as japanese_scoped
+    live_query=japanese_scoped(live_query)
+    if bounded is not None:
+        bounded=(japanese_scoped(bounded[0]),bounded[1])
     if REFERENCE_VALUES_CTE in query:
         # A filtered value sort must rank *all* matching printings using live
         # prices, but need not rebuild unrelated games' source rows in SQL.
@@ -522,7 +527,7 @@ async def fetch(connection, query, params, snapshot, *, shared_keys=(), bounded=
                         sql,args=indexed_value_sql(query,params,selected,
                             filter_system=True,market=market,shared_keys=shared_keys)
                         async with connection.transaction():
-                            rows=await connection.fetch(sql,*args)
+                            rows=await connection.fetch(japanese_scoped(sql),*args)
                         log.info('CATALOGUE_R2_VALUE_SHORTLIST_HIT rows=%s generation=%s',
                                  len(rows),market.generation)
                         return rows
@@ -577,7 +582,7 @@ async def fetch(connection, query, params, snapshot, *, shared_keys=(), bounded=
                         query,params,selected,market=market)
                     mode='NEWEST'
                 async with connection.transaction():
-                    rows=await connection.fetch(indexed_query,*indexed_args)
+                    rows=await connection.fetch(japanese_scoped(indexed_query),*indexed_args)
                 log.info('CATALOGUE_R2_INDEXED_BROWSE_HIT mode=%s rows=%s',
                          mode,len(rows))
                 if market is not None:

@@ -42,6 +42,8 @@ from uuid import UUID, uuid4
 
 import asyncpg
 
+from .japanese_language_display import scoped_query
+
 log = logging.getLogger(__name__)
 
 SETTING = "TCG_SQL_VALUE_SORT_ENABLED"
@@ -454,7 +456,7 @@ async def page(connection, *, owner_id, system_code, language, set_id, provider,
                                           product_type=product_type, sort="name", keys=list(stored),
                                           limit=len(stored), offset=0,
                                           page_identities=await page_printings(connection, chosen))
-            by_key = {row["key"]: dict(row) for row in await connection.fetch(query, *params)}
+            by_key = {row["key"]: dict(row) for row in await connection.fetch(scoped_query(query), *params)}
     except asyncio.CancelledError:
         raise
     except (asyncpg.InterfaceError, asyncpg.PostgresConnectionError, TimeoutError, OSError):
@@ -645,7 +647,7 @@ async def compute_batch(connection, identities, *, now, pictures=False) -> list[
     keys = [identity["key"] for identity in identities]
     query, params = product_query(owner_id=NOBODY, category="TCG", sort="name", keys=keys, limit=len(keys),
                                   offset=0, page_identities=await page_printings(connection, identities))
-    rows = [dict(row) for row in await connection.fetch(query, *params)]
+    rows = [dict(row) for row in await connection.fetch(scoped_query(query), *params)]
     rows = await decorate_rows(connection, rows, page_limit=len(rows))
     rows = attach_cached_regional_prices([dict(row) for row in rows])
     by_key = {row["key"]: row for row in rows}

@@ -47,6 +47,7 @@ jobs:
           PYTHONPATH=backend:tests:. python tests/catalogue_browse_groups_postgres.py --pglite
           PYTHONPATH=backend:tests:. python tests/comic_scope_postgres.py --pglite
           PYTHONPATH=backend:tests:. python tests/comic_crossover_postgres.py --pglite
+          PYTHONPATH=backend:tests:. python tests/japanese_language_prices_postgres.py --pglite
           PYTHONPATH=backend python tests/optional_seller_cost_postgres.py
           PYTHONPATH=backend:tests python tests/inventory_photo_postgres.py --pglite
           PYTHONPATH=backend:tests python tests/seller_photo_review_postgres.py --pglite
