@@ -1,3 +1,13 @@
+## 24 December 2026 — Google Shopping check: what can be offered, and six SAMPLE pictures the rule missed (code on branch, not live)
+
+- **Owner request (24 Dec):** find out what can be posted to Google now that SAMPLE-marked pictures cannot.
+- **Read only, live (24 Dec):** 491 active Shopify products, 228 on the Google & YouTube channel. By our records 489 published listings: 263 One Piece with a Bandai SAMPLE picture, 6 Dragon Ball pre-release with the standard-print picture, 220 that can be offered (190 Pokémon, 26 Dragon Ball Super / Fusion World, 3 graded One Piece with our own slab photo, 1 sealed One Piece collection).
+- **Gap found:** six One Piece listings on Google show a SAMPLE picture (seen on the live Shopify pictures). Their Bandai picture record is `PENDING`, and the rule read `APPROVED` records only.
+- **Change (`shopify_google_channel.py`):** both withhold checks now count a Bandai picture that is `APPROVED` or `PENDING` (not revoked). Our own photo must still be approved to keep a listing on Google. Run against production read-only: 257 → 263 SAMPLE listings, the six above and no others.
+- **Not done (owner's yes):** merge and deploy; then `google-sample/report` and `apply` for the six. No Shopify or database row was changed.
+- **Account, not code:** Merchant Center 5862415463 has been suspended for "Misrepresentation" since 3 Dec and its 14 Dec email says identity verification failed ("limited number of attempts"). No later email. Until the owner passes verification and requests a review, nothing is shown on Google whatever is offered.
+- **Tests:** `tests/test_plan30_google_sample.py` (+1).
+
 ## 24 December 2026 — Postage labels: a card Shopify already shows as sent is picked up when the seller taps it
 
 - **Owner request (24 Dec):** the app should know when a label has been bought in Shopify or eBay so sellers can print and finish the order in the app.

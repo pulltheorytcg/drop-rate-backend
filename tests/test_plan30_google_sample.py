@@ -249,3 +249,14 @@ def test_report_and_apply_include_pre_release_listings(env) -> None:
     applied = env.client.post("/api/v1/shopify/google-sample/apply", json={
         "confirm": jobs.GOOGLE_SAMPLE_CONFIRMATION, "product_ids": ["gid://shopify/Product/9"]}).json()
     assert applied["counts"] == {"WITHHELD": 1}
+
+
+def test_a_bandai_picture_still_waiting_for_approval_is_withheld_too() -> None:
+    # 24 Dec 2026: six live One Piece listings showed a SAMPLE picture whose
+    # record was PENDING, so the approved-only check left them on Google.
+    for sql in (google.SAMPLE_WATERMARK_SQL, google.PRE_RELEASE_STANDARD_SQL):
+        assert "a.approval_status in ('APPROVED', 'PENDING') and a.revoked_at is null" in sql
+        assert "REJECTED" not in sql
+    # Only our own approved photo keeps a listing on Google.
+    own_photo = google.SAMPLE_WATERMARK_SQL.split("and not exists", 1)[1]
+    assert "approval_status = 'APPROVED'" in own_photo and "PENDING" not in own_photo
