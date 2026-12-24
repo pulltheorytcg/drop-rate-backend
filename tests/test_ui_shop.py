@@ -165,6 +165,9 @@ def test_script_and_stylesheet_fail_closed():
     script, css = (static / "drui-shop.js").read_text(), (static / "drui-shop.css").read_text()
     assert script.rstrip().endswith('body.dataset.druiShopReady = "on";\n})();')
     assert "innerHTML" not in script and "localStorage" not in script and "sessionStorage" not in script
+    # Checkout opens in its own window; the app never leaves its own page, and the window starts blank.
+    assert "location.assign" not in script and "location.href" not in script
+    assert script.count("window.open(") == 1 and 'window.open("about:blank", "_blank")' in script
     rules = [line for line in css.splitlines() if "{" in line and not line.startswith(("/*", "@media", " ", "}"))]
     assert rules and all(line.startswith('body.premium-hub[data-drui-shop-ready="on"] #owner-view-shop') for line in rules)
     assert "!important" not in css

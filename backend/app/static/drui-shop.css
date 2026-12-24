@@ -20,6 +20,11 @@ body.premium-hub[data-drui-shop-ready="on"] #owner-view-shop .drui-shop-add[aria
 body.premium-hub[data-drui-shop-ready="on"] #owner-view-shop .drui-shop-checkout{position:sticky;bottom:calc(72px + env(safe-area-inset-bottom));z-index:5;display:flex;flex-direction:column;align-items:center;gap:6px;margin:0 -12px;padding:12px;background:var(--drui-surface);border-top:1px solid var(--drui-line)}
 body.premium-hub[data-drui-shop-ready="on"] #owner-view-shop .drui-shop-checkout[hidden]{display:none}
 body.premium-hub[data-drui-shop-ready="on"] #owner-view-shop .drui-shop-clear{min-height:32px;background:none;border:0;cursor:pointer;font:inherit;font-size:13px}
+body.premium-hub[data-drui-shop-ready="on"] #owner-view-shop .drui-shop-waiting{display:flex;flex-direction:column;align-items:stretch;gap:8px;width:100%;text-align:center}
+body.premium-hub[data-drui-shop-ready="on"] #owner-view-shop .drui-shop-waiting[hidden]{display:none}
+body.premium-hub[data-drui-shop-ready="on"] #owner-view-shop .drui-shop-checkout > [hidden]{display:none}
+body.premium-hub[data-drui-shop-ready="on"] #owner-view-shop .drui-shop-waiting .drui-shop-clear{align-self:center}
+body.premium-hub[data-drui-shop-ready="on"] #owner-view-shop .drui-shop-more[hidden]{display:none}
 @media (min-width:700px){
   body.premium-hub[data-drui-shop-ready="on"] #owner-view-shop .drui-shop-grid{grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:14px}
   body.premium-hub[data-drui-shop-ready="on"] #owner-view-shop .drui-shop-checkout{bottom:0;margin:0;border:1px solid var(--drui-line);border-radius:14px}

@@ -2,7 +2,10 @@
  * Lists the store's in-stock items, keeps a basket in this page only, and hands over to
  * Shopify's own checkout. No payment detail is entered or kept here. The server decides what
  * is in stock and builds the checkout link; this script only draws. It marks the page ready
- * last, and drui-shop.css applies only under that mark. */
+ * last, and drui-shop.css applies only under that mark.
+ * Checkout (owner, 24 Dec): Shopify's checkout opens in its own window and the app stays open
+ * underneath with the basket, so the buyer comes straight back to the Shop. The app never
+ * leaves its own page. */
 (() => {
   "use strict";
   const body = document.body;
@@ -54,7 +57,21 @@
   pay.type = "button";
   const clear = node("button", "drui-link drui-shop-clear", "Empty basket");
   clear.type = "button";
-  foot.append(pay, node("p", "drui-muted drui-shop-note", "Secure checkout by Shopify · postage added at checkout"), clear);
+  const note = node("p", "drui-muted drui-shop-note", "Secure checkout by Shopify · postage added at checkout");
+  // Shown in place of the Checkout button while Shopify's checkout is open in its own window.
+  const waiting = node("div", "drui-shop-waiting");
+  waiting.hidden = true;
+  const again = node("a", "drui-button drui-button--second drui-button--wide", "Open checkout again");
+  again.target = "_blank";
+  again.rel = "noopener noreferrer";
+  const done = node("button", "drui-button drui-button--main drui-button--wide", "I've finished");
+  done.type = "button";
+  const back = node("button", "drui-link drui-shop-clear", "Keep shopping");
+  back.type = "button";
+  waiting.append(node("strong", "drui-heading", "Checkout is open"),
+    node("p", "drui-muted drui-shop-note", "Pay in the Shopify checkout that just opened. Your basket stays here until you finish."),
+    done, again, back);
+  foot.append(pay, note, clear, waiting);
 
   panel.append(head, search, filters, status, grid, more, foot);
   anchor.parentNode.append(panel);
@@ -119,6 +136,8 @@
       else if (basket.size >= 20) { status.textContent = "A basket holds up to 20 items. Check out, then add more."; return; }
       else basket.set(item.variant_id, item);
       status.textContent = "";
+      // A changed basket needs a fresh checkout link, so the Checkout button comes back.
+      showWaiting(false);
       paint();
       drawFoot();
     });
@@ -165,23 +184,39 @@
 
   search.addEventListener("input", () => { shown = PAGE; drawGrid(); });
   more.addEventListener("click", () => { shown += PAGE; drawGrid(); });
-  clear.addEventListener("click", () => { basket.clear(); drawGrid(); drawFoot(); });
+  clear.addEventListener("click", () => { basket.clear(); showWaiting(false); drawGrid(); drawFoot(); });
+  // Only the store's own cart address is ever opened.
+  const storeCart = url => Boolean(store) && url.startsWith(`${store}/cart/`) && /^[0-9:,]+$/.test(url.slice(store.length + 6));
+  function showWaiting(on) {
+    waiting.hidden = !on;
+    pay.hidden = note.hidden = clear.hidden = on;
+    if (!on) again.removeAttribute("href");
+  }
   pay.addEventListener("click", async () => {
     if (!basket.size || pay.disabled) return;
     pay.disabled = true;
+    // The checkout window is opened in the tap itself: a window opened after the server
+    // answers is blocked by browsers. It starts blank and is sent to the store only once the
+    // link has been checked. If the browser gives no window, "Open checkout again" is the way in.
+    let tab = null;
+    try { tab = window.open("about:blank", "_blank") || null; } catch (_error) { tab = null; }
+    if (tab) { try { tab.opener = null; } catch (_error) { /* a window that refuses is still usable */ } }
     status.textContent = "Checking your basket is still in stock…";
     try {
       const result = await apiRequest("/api/v1/shop/checkout", {
         method: "POST", body: JSON.stringify({variant_ids: [...basket.keys()]}),
       });
       const url = String(result?.checkout_url || "");
-      // Only the store's own cart address is ever opened.
-      if (!store || !url.startsWith(`${store}/cart/`) || !/^[0-9:,]+$/.test(url.slice(store.length + 6))) {
-        throw new Error("Checkout could not be opened. Try again.");
+      if (!storeCart(url)) throw new Error("Checkout could not be opened. Try again.");
+      again.href = url;
+      let sent = false;
+      if (tab && !tab.closed) {
+        try { tab.location.replace(url); sent = true; } catch (_error) { sent = false; }
       }
-      status.textContent = "Opening Shopify checkout…";
-      window.location.assign(url);
+      status.textContent = sent ? "" : "Tap \u201cOpen checkout again\u201d to pay.";
+      showWaiting(true);
     } catch (error) {
+      if (tab && !tab.closed) { try { tab.close(); } catch (_error) { /* nothing to close */ } }
       // Whatever went wrong, read the list again: anything that has sold leaves the basket.
       const before = basket.size;
       items = null;
@@ -192,6 +227,30 @@
     } finally {
       pay.disabled = false;
     }
+  });
+  back.addEventListener("click", () => { showWaiting(false); status.textContent = ""; });
+  done.addEventListener("click", async () => {
+    if (done.disabled) return;
+    done.disabled = true;
+    const before = basket.size;
+    let sold = false;
+    try {
+      // The server reads the store again (at most 30 seconds old) and refuses a basket with a sold item.
+      // Nothing is bought or changed by asking.
+      await apiRequest("/api/v1/shop/checkout", {
+        method: "POST", body: JSON.stringify({variant_ids: [...basket.keys()]}),
+      });
+    } catch (_error) {
+      sold = true;
+    }
+    showWaiting(false);
+    if (sold) { items = null; await load(); }
+    status.textContent = sold && basket.size < before
+      ? "Cards that have sold were taken out of your basket. If that was your order, Shopify has emailed your confirmation."
+      : "Your basket is still here. If you have just paid, Shopify emails your confirmation and the cards leave the shop shortly.";
+    drawGrid();
+    drawFoot();
+    done.disabled = false;
   });
 
   const bar = () => document.querySelectorAll("#drui-bar [data-drui-bar]");
