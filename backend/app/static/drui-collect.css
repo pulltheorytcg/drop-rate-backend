@@ -150,3 +150,41 @@ body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-d
 body.premium-hub.collector-workspace[data-drui-collect-ready="on"] #hub-add-dialog .hub-add-choice[hidden]{display:none!important}
 body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .drui-collect-other > span{display:block}
 body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .drui-collect-other > :last-child{padding:0}
+
+/* Item screen tidy (owner's phone check, 24 Dec: "these look like ass too"). The dark number box, the dark
+   confirm and channel buttons and the three cramped channel tiles were the old theme showing through.
+   Styling only: every button, request and rule is the page's own. */
+/* Quantity: the sentence above already says how many; the number stays for screen readers only. */
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-quantity{display:flex!important;flex-wrap:wrap;gap:8px 12px;align-items:center}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-quantity > .owner-item-quantity-value{position:absolute!important;width:1px!important;height:1px!important;overflow:hidden!important;clip-path:inset(50%);padding:0!important;border:0!important}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-quantity > button{flex:1 1 140px}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-quantity > button:disabled{opacity:.45}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-quantity-feedback{font-size:14px!important;font-weight:600!important;color:var(--drui-tag-needs-ink)!important}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-quantity-feedback:empty,body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-confirmation:empty{display:none!important}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-confirmation{padding:14px!important;border:0!important;border-radius:var(--drui-radius-control)!important;background:var(--drui-tag-needs-bg)!important;box-shadow:none!important}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-confirmation > p{margin:0 0 12px!important;font-size:14px!important;line-height:1.45!important;color:var(--drui-tag-needs-ink)!important;overflow-wrap:anywhere}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-confirmation-actions{display:flex!important;flex-wrap:wrap;gap:8px}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-confirmation-actions > button{flex:1 1 100%;min-height:48px!important;padding:0 14px!important;border-radius:var(--drui-radius-control)!important;background:var(--drui-surface)!important;border:1px solid var(--drui-ink)!important;color:var(--drui-ink)!important;font-size:15px!important;font-weight:700!important;box-shadow:none!important}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-confirmation-actions > button.primary{background:var(--drui-action)!important;border-color:var(--drui-action)!important;color:#ffffff!important}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-confirmation-actions > button.danger{background:var(--drui-danger)!important;border-color:var(--drui-danger)!important;color:#ffffff!important}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-stock .owner-item-note{font-size:13px!important;line-height:1.45!important;color:var(--drui-muted)!important}
+/* "Item details" closed is one row, not a half-empty card. */
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-facts:not([open]){padding-top:0!important;padding-bottom:0!important;min-height:0!important}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-facts:not([open]) > :not(summary){display:none!important}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-facts > summary{display:flex!important;align-items:center;justify-content:space-between;min-height:52px;margin:0!important;padding:0!important;font-size:15px!important;font-weight:700!important;color:var(--drui-ink)!important}
+/* Selling channels: one row a channel (logo, then what is happening) in place of three narrow tiles. */
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-channels{display:flex!important;flex-direction:column;gap:0!important}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-channel{display:grid!important;grid-template-columns:96px minmax(0,1fr);align-items:center;gap:6px 14px;min-height:56px;padding:10px 0!important;background:none!important;border:0!important;border-top:1px solid var(--drui-line)!important;border-radius:0!important;box-shadow:none!important;text-align:left!important}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-channel:first-child{border-top:0!important}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-channel-visual{display:flex!important;align-items:center;justify-content:flex-start!important;height:28px!important;min-height:0!important;margin:0!important}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-channel-logo{max-width:88px!important;max-height:26px!important;width:auto!important;height:auto!important;object-fit:contain}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-channel-fallback{font-size:15px;font-weight:700;color:var(--drui-ink)}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-channel-state{display:block!important;width:100%;justify-self:start;align-self:center;margin:0!important;font-size:14px!important;line-height:1.4!important;color:var(--drui-muted)!important;text-align:left!important}
+/* The grey or dark pill under each channel only repeated the line beside it. */
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-channel-availability,body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-channel-footnote{display:none!important}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-channel-action{grid-column:1 / -1;min-height:48px!important;border-radius:var(--drui-radius-control)!important;background:var(--drui-surface)!important;border:1px solid var(--drui-ink)!important;color:var(--drui-ink)!important;font-size:15px!important;font-weight:700!important;box-shadow:none!important}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-channel-media-status{margin-top:4px!important;padding-top:12px!important;border-top:1px solid var(--drui-line)}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-channel-media-status > strong{display:block;font-size:14px!important;font-weight:700!important;color:var(--drui-ink)!important}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-channel-media-list{margin:6px 0 8px!important;padding:0!important;list-style:none!important}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-channel-media-list > li{padding:3px 0!important;font-size:14px!important;line-height:1.4!important;color:var(--drui-muted)!important}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-channel-media-status .owner-item-note{margin:0!important;font-size:13px!important;line-height:1.45!important;color:var(--drui-muted)!important}
