@@ -48,7 +48,7 @@ from .book_catalogue import with_book_details
 from .catalogue_collectibles import with_collectible_details
 from .catalogue_browse_groups import group_predicate, validate_browse_group
 from .r2_media import with_signed_mirror
-from . import browse_order, browse_pictures, catalogue_r2_live, catalogue_shown_prices, comic_scope, r2_first_service
+from . import browse_order, browse_pictures, catalogue_r2_live, catalogue_shown_prices, comic_crossover, comic_scope, r2_first_service
 from .catalogue_r2_cache import (
     delivery_enabled, price_joins_with_snapshot, read_reference_snapshot, reference_scope,
     source_cte_with_snapshot,
@@ -702,6 +702,8 @@ async def sets(request: Request, user: Annotated[AuthenticatedUser, Depends(requ
         browse_group = validate_browse_group(browse_group, system_code=system_code)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    # Marvel-only / DC-only set tiles include crossovers (comic_crossover, default off).
+    system_code, browse_group = comic_crossover.browse_scope(system_code, browse_group)
     group_options = {"browse_group": browse_group} if browse_group else {}
     options = {'readonly_snapshot': True} if catalogue_r2_live.enabled('DELIVERY') else {}
     async with user_connection(request.app.state.db_pool, user.user_id, request.state.request_id, **options) as connection:
@@ -734,6 +736,7 @@ async def sets(request: Request, user: Annotated[AuthenticatedUser, Depends(requ
 def sets_query(*, owner_id, system_code, language="", q="", limit=40, offset=0, browse_group=""):
     """Set counts and owned totals reflect the selected facet before pagination."""
     browse_group = validate_browse_group(browse_group, system_code=system_code)
+    system_code, browse_group = comic_crossover.browse_scope(system_code, browse_group)
     if not browse_group:
         return SETS_SQL, [owner_id, browse_systems(system_code), language, q.strip(), limit + 1, offset]
     params = [owner_id, browse_systems(system_code), language, q.strip()]
@@ -824,6 +827,7 @@ def product_query(*, owner_id, q="", system_code="", language="", set_id="", pro
     name). Empty or None leaves the query text exactly as before.
     """
     browse_group = validate_browse_group(browse_group, category=category, system_code=system_code)
+    system_code, browse_group = comic_crossover.browse_scope(system_code, browse_group, set_id)
     params = [owner_id]
     where = []
     def bind(value):
@@ -1173,6 +1177,9 @@ async def products(request: Request, user: Annotated[AuthenticatedUser, Depends(
         browse_group = validate_browse_group(browse_group, category=category, system_code=system_code)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    # A Marvel-only / DC-only list includes crossovers (comic_crossover, default off): it becomes
+    # the grouped comics list, which is always current SQL. Off: unchanged.
+    system_code, browse_group = comic_crossover.browse_scope(system_code, browse_group, set_id)
     if browse_group and not system_code:
         # A category alone is sufficient unambiguous context, including when
         # the client requests a mixed saved-key selection. Resolve it before

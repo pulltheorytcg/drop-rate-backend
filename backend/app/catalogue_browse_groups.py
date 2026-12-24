@@ -9,6 +9,8 @@ import json
 import re
 from collections.abc import Callable, Mapping
 
+from . import comic_crossover
+
 BROWSE_GROUPS = {
     "COMICS": ("MARVEL", "DC", "INDIE", "OTHER"),
     "MANGA": ("SHONEN", "SHOJO", "SEINEN", "JOSEI", "KODOMO", "UNKNOWN"),
@@ -109,7 +111,9 @@ def validate_browse_group(value: str, *, category: str = "", system_code: str = 
         "MARVEL_COMICS": ("MARVEL",), "DC_COMICS": ("DC",),
         "OTHER_COMICS": ("INDIE", "OTHER"),
     }
-    if system_code in allowed_system_groups and value not in allowed_system_groups[system_code]:
+    if (system_code in allowed_system_groups and value not in allowed_system_groups[system_code]
+            # A Marvel/DC crossover is also listed under the other publisher (comic_crossover, off).
+            and value not in comic_crossover.allowed_groups(system_code)):
         raise ValueError("Browse group does not match the selected comic system")
     return value
 
@@ -161,6 +165,10 @@ def group_predicate(group: str, bind: Callable, entry_alias: str = "e") -> str:
     figure_line = json_text("browse_profile.attributes->'figure_details'->'product_line'")
     series = ("case when octet_length(browse_book.series_title)=length(browse_book.series_title) "
               "then lower(btrim(browse_book.series_title)) else '' end")
+    # Off (or any other group): empty, so the query text is exactly as before.
+    crossover = comic_crossover.group_clause(group, publisher, bind, "browse_profile")
+    # The extra branch is bracketed with the group test, never with the row's own key.
+    open_group, close_group = ("(", ")") if crossover else ("", "")
     return f"""exists (
       select 1 from tcg.catalogue_product_profiles browse_profile
       left join tcg.comic_printing_details browse_book
@@ -169,7 +177,7 @@ def group_predicate(group: str, bind: Callable, entry_alias: str = "e") -> str:
         and browse_profile.collectible_type='COMIC'
       where browse_profile.catalogue_id={entry_alias}.catalogue_id
         and browse_profile.system_code={entry_alias}.system_code
-        and (case browse_profile.system_code
+        and {open_group}(case browse_profile.system_code
           when 'MARVEL_COMICS' then 'MARVEL'
           when 'DC_COMICS' then 'DC'
           when 'OTHER_COMICS' then case when ({publisher})=any({indie}::text[])
@@ -177,5 +185,5 @@ def group_predicate(group: str, bind: Callable, entry_alias: str = "e") -> str:
           when 'MANGA' then coalesce({manga}::jsonb->>({series}), 'UNKNOWN')
           when 'SPORTS_CARDS' then coalesce({sports}::jsonb->>({maker}), 'OTHER')
           when 'FIGURES' then coalesce({figures}::jsonb->({figure_maker})->>({figure_line}), 'OTHER')
-          else '' end)={wanted}::text
+          else '' end)={wanted}::text{crossover}{close_group}
     )"""
