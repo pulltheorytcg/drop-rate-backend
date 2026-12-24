@@ -459,6 +459,11 @@ def create_app() -> FastAPI:
             from . import football_prices
             maintenance_tasks.append(asyncio.create_task(football_prices.run_loop(
                 job_db, settings.catalogue_maintenance_actor_user_id)))
+            # Naruto prices from an eBay UK sweep by set (naruto_set_sweep.py, 24 Dec 2026). Quiet
+            # unless TCG_NARUTO_SET_SWEEP_ENABLED=true; calls only from TCG_EBAY_SHARE_NARUTO.
+            from . import naruto_set_sweep
+            maintenance_tasks.append(asyncio.create_task(naruto_set_sweep.run_loop(
+                job_db, settings, settings.catalogue_maintenance_actor_user_id)))
         app.state.shopify_sync_wakeup = None
         from .catalogue_maintenance import run_loop
         for enabled,shopify in ((settings.catalogue_daily_refresh_enabled,False),(settings.shopify_auto_sync_enabled,True)):
