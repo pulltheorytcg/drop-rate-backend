@@ -8,6 +8,13 @@ The publisher's English release, exact printed number, card name, and source
 printing uniqueness must all agree. Promo and alternate-art reference IDs are
 excluded until independently mapped. Quotes are only indicative catalogue
 guides, never automatic storefront or physical-inventory valuations.
+
+Cardmarket only (24 Dec 2026). The TCGplayer `market_price` fallback is no
+longer used: it is a US dollar figure, and the catalogue screen labels every
+quote of this feed as a Cardmarket guide in GBP, so a TCGplayer figure would
+be shown as a European price. `SOURCE_TCG` stays in `SOURCES` only so that an
+expired TCGplayer guide written before this change can be replaced by a
+Cardmarket one; it is never written again.
 """
 from __future__ import annotations
 
@@ -117,7 +124,22 @@ def reference_release(ref: dict) -> str | None:
     return normalized(match[1]) if match else None
 
 
-def eligible(ref: dict, now: datetime, *, coverage_first: bool=False) -> bool:
+# Refresh-only mode (24 Dec 2026, TCG_POKEWALLET_DBS_REFRESH_ONLY_ENABLED): search
+# only for this feed's own guides, before their one-day expiry, and never spend
+# the shared free quota on unpriced cards (which matched none for a month).
+REFRESH_ONLY_AGE = timedelta(hours=12)
+
+
+def eligible(ref: dict, now: datetime, *, coverage_first: bool=False,
+             refresh_only: bool=False) -> bool:
+    if refresh_only:
+        # Never overwrite another source, and leave a card a current detail
+        # price already covers. Coverage-first does not apply in this mode.
+        checked = ref.get("existing_pricing_updated_at")
+        return (not ref.get("has_detail_value")
+                and int(ref.get("existing_catalogue_value") or 0) > 0
+                and ref.get("existing_source") in SOURCES
+                and isinstance(checked, datetime) and checked < now - REFRESH_ONLY_AGE)
     if coverage_first and ref.get("has_any_detail_value"):
         return False
     if ref.get("has_detail_value"):
@@ -133,7 +155,8 @@ def eligible(ref: dict, now: datetime, *, coverage_first: bool=False) -> bool:
     return isinstance(checked,datetime) and checked < now - timedelta(days=1)
 
 
-def wanted_groups(refs: list[dict], now: datetime, *, coverage_first: bool=False) -> dict[str,list[dict]]:
+def wanted_groups(refs: list[dict], now: datetime, *, coverage_first: bool=False,
+                  refresh_only: bool=False) -> dict[str,list[dict]]:
     all_keys = defaultdict(list)
     wants = defaultdict(list)
     for ref in refs:
@@ -142,7 +165,7 @@ def wanted_groups(refs: list[dict], now: datetime, *, coverage_first: bool=False
             continue
         key=(ref["system_code"],ref["set_id"],ref["card_number"])
         all_keys[key].append(ref)
-        if eligible(ref,now,coverage_first=coverage_first):
+        if eligible(ref,now,coverage_first=coverage_first,refresh_only=refresh_only):
             number=ref["card_number"]
             set_prefix,printed_number=number.split("-",1)
             # The vendor indexes both name and number. The first two printed
@@ -418,34 +441,14 @@ def source_guide(ref: dict, product: dict, rates: dict, observed: datetime, *,
                     selected=(SOURCE_CM,"CARDMARKET","EUR","trend",value,cm.get("product_url"),finish)
             except (ValueError,TypeError,ArithmeticError):
                 pass
-    if reviewed and selected is None:
-        # V1 identity is independently proved only for the Cardmarket product.
-        # A merged aggregator row does not prove its TCGplayer variant.
-        return None
-    tcg=product.get("tcgplayer")
-    if selected is None and isinstance(tcg,dict) and isinstance(tcg.get("prices"),list):
-        normal=[p for p in tcg["prices"] if isinstance(p,dict) and
-                str(p.get("sub_type_name") or "").casefold()=="normal"]
-        finish="Normal"
-        if not normal:
-            normal=[p for p in tcg["prices"] if isinstance(p,dict) and
-                    str(p.get("sub_type_name") or "").casefold()=="foil"]
-            finish="Holofoil"
-        if len(normal)==1:
-            try:
-                value=_minor(normal[0].get("market_price"))
-                if value>0:
-                    selected=(SOURCE_TCG,"TCGPLAYER","USD","market_price",value,tcg.get("url"),finish)
-            except (ValueError,TypeError,ArithmeticError):
-                pass
+    # No TCGplayer (US dollar) fallback, for any release: the screen would show
+    # it as a Cardmarket guide in GBP. No Cardmarket quote means no quote.
     if selected is None:
         return None
     source,market,currency,field,original,url,finish=selected
     if url:
         parsed=urlsplit(str(url))
-        allowed={"www.cardmarket.com","cardmarket.com"} if market=="CARDMARKET" else {
-            "www.tcgplayer.com","tcgplayer.com"}
-        if parsed.scheme!="https" or parsed.hostname not in allowed:
+        if parsed.scheme!="https" or parsed.hostname not in {"www.cardmarket.com","cardmarket.com"}:
             return None
     fx=rates.get(currency)
     if fx is None:
@@ -509,7 +512,8 @@ async def refresh_pokewallet_dragon_ball(pool,actor,fx,api_key: str, *,
                                          dry_run=True,request_limit=MAX_FREE_REQUESTS_PER_RUN,
                                          previous_cursor=None,http_client=None,
                                          reference_set_id=None,operator_run_id=None,
-                                         coverage_first: bool=False) -> dict:
+                                         coverage_first: bool=False,
+                                         refresh_only: bool=False) -> dict:
     """Free, round-robin search batches; full query pages or no quote."""
     if reference_set_id not in (None, "583201", "583301"):
         raise ValueError("UNREVIEWED_REFERENCE_SET")
@@ -521,7 +525,8 @@ async def refresh_pokewallet_dragon_ball(pool,actor,fx,api_key: str, *,
     if reference_set_id is not None:
         budget=min(budget,8)
     report={"source":"POKEWALLET_DBS_FREE","dry_run":dry_run,"requests":0,
-            "coverage_first":coverage_first,
+            "quote_markets":["CARDMARKET"],
+            "coverage_first":coverage_first,"refresh_only":refresh_only,
             "checked_references":0,"target_prefixes":0,"matches":0,
             "eligible_quotes":0,"writes_attempted":0,"cursor":previous_cursor,
             "input_cursor":previous_cursor,"sampled_queries":[],"invalid_samples":[],
@@ -537,7 +542,7 @@ async def refresh_pokewallet_dragon_ball(pool,actor,fx,api_key: str, *,
         async with user_connection(pool,actor,str(uuid4())) as connection:
             refs=[dict(r) for r in await connection.fetch(READ_SQL)]
         report["checked_references"]=len(refs)
-        groups=wanted_groups(refs,now,coverage_first=coverage_first)
+        groups=wanted_groups(refs,now,coverage_first=coverage_first,refresh_only=refresh_only)
         if reference_set_id is not None:
             groups={key:[ref for ref in rows if ref["set_id"]==reference_set_id]
                     for key,rows in groups.items()}
@@ -597,19 +602,12 @@ async def refresh_pokewallet_dragon_ball(pool,actor,fx,api_key: str, *,
                         "matched":len(matches),**counts})
                 values=[]
                 for ref,product in matches:
-                    # Never ask for USD FX if the free Cardmarket EUR quote
-                    # is usable. Request each rate once for this bounded run.
+                    # Cardmarket EUR only; the rate is requested once per run.
                     if "EUR" not in rates:
                         rates["EUR"]=await fx.quote(base_currency="EUR",
                                                      quote_currency="GBP",at=now)
                     quote_diagnostics={}
                     quote=source_guide(ref,product,rates,now,diagnostics=quote_diagnostics)
-                    reviewed = (ref.get("system_code") == FUSION and
-                                (ref.get("set_id"),ref.get("set_name")) in REVIEWED_FUSION_RELEASES)
-                    if quote is None and not reviewed and "USD" not in rates:
-                        rates["USD"]=await fx.quote(base_currency="USD",
-                                                     quote_currency="GBP",at=now)
-                        quote=source_guide(ref,product,rates,now)
                     if quote is None:
                         if reference_set_id is not None:
                             reason=quote_diagnostics.get("no_quote_reason","NO_USABLE_GUIDE")
