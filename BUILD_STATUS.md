@@ -1,3 +1,14 @@
+## 24 December 2026 — Pricing: measured coverage, pre-release stamped Dragon Ball prices, Japanese CardTrader asking (switches off until released)
+
+- **Owner (24 Dec):** "Let's get pricing on everything then". Three child sessions (Opus 5.5) measured every gap read-only and built what an existing source can honestly price.
+- **Measured (CATALOGUE_COVERAGE 16:14 UTC):** Magic 146,706 of 154,015 (95.3%), Lorcana 3,412 of 3,519 (97.0%), Yu-Gi-Oh! 40,197 of 45,622 (88.1%); Pokémon English 20,716 of 21,440, Japanese 10,227 of 13,361; One Piece English 3,599 of 4,785, Japanese 3,028 of 5,032; Dragon Ball Masters 5,758 of 9,255; Fusion World English 2,296 of 4,636, Japanese 751 of 3,499; Naruto 0 of 7,166; football 314 of 71,912. Full table and reasons: `docs/PRERELEASE_PRINTING_GUIDES_20261224.md`.
+- **Corrections to earlier statements:** comics and manga are not starved of eBay calls (the book job spends its own 500 every night; 52 of 374 visible books priced, 98 waiting for eBay US). Football is not call-limited either: all 27 lines were swept by 23 Dec; the limit is the three-UK-seller rule against a thin UK market. eBay's real cap is 5,000 Browse calls a window.
+- **Built 1, `TCG_PRERELEASE_PRINTING_GUIDES_ENABLED` (default off):** `backend/app/prerelease_printing_guides.py`. Stamped pre-release Dragon Ball printings priced from their own Cardmarket product, reviewed releases only (Fusion World FB03, FB05; Masters Series 6, 7), every link checked against pictures. Replay: 261 newly priced (Fusion World 103, Masters 158). No display rule changed.
+- **Built 2, `TCG_CARDTRADER_JAPANESE_GUIDES_ENABLED` and `..._APPLY_ENABLED` (default off):** `backend/app/cardtrader_japanese_guides.py`. Base Japanese printings of One Piece and Fusion World from CardTrader offers whose own language is Japanese, existing three-seller and spread rule. Replay: 208 would be priced (Fusion World 201, One Piece 7); the limit is how few Japanese copies are offered. Needs the owner's go: the 4 Dec decision was that CardTrader identifies cards only.
+- **Not merged:** `claude/pricing-ebay-shares` (`ebay_shares.py`, guaranteed shares of the eBay allowance); it changes neither books nor football coverage today.
+- **No route found:** Naruto (only eBay UK, needs a set sweep), football beyond what the UK market lists three-deep, One Piece parallels (needs a source naming each printing), vintage Japanese Pokémon, figures (eBay route built 19 Dec, off by owner decision).
+- **Raised for the owner:** 3,779 Japanese One Piece and Fusion World rows show a Cardmarket guide that mixes languages.
+
 ## 24 December 2026 — Comics: Marvel/DC crossovers listed under both publishers (switch off until released)
 
 - **Owner (24 Dec):** a comic is filed under whoever published it; a Marvel/DC crossover can sit under both.
