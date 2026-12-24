@@ -42,3 +42,5 @@ BATMAN #1", one seller's DRAFT item, publisher recorded as "Marvel; DC", filed a
 
 `tests/test_comic_scope.py`, `tests/comic_scope_postgres.py` (real PostgreSQL: current SQL, snapshot
 and file-index routes, two owners, paging, counts), `tests/ui/catalogue-browser-categories.cjs`.
+
+Crossovers listed under both Marvel and DC: docs/COMICS_CROSSOVER_BOTH_20261224.md (switch off).
