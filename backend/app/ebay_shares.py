@@ -28,6 +28,12 @@ Guarantees, all from one pure function (``allowance``):
   protected amount shrinks in the same proportion, so nobody is shut out and nobody overspends;
 * a usage counter that cannot be read means no call (``SHARE_COUNTER_UNREADABLE``), every consumer.
 
+``NARUTO`` (24 Dec 2026, the Naruto set sweep ``naruto_set_sweep.py``, job ``NARUTO_SET_SWEEP_V1``)
+is a fifth consumer only while ``TCG_EBAY_SHARE_NARUTO`` is above 0 (default 0, at most 500). At 0
+nothing changes for the other four (same minimums, released calls still split four ways) and the
+Naruto sweep gets no call (``SHARE_ZERO``). Above 0 it is protected like the others, comes out of
+the cards' rest, and released calls are split five ways.
+
 Off (the default): nothing here is read and every job plans exactly as before.
 Pure arithmetic apart from ``read_usage``; no rule about matching, prices or sellers lives here.
 """
@@ -39,12 +45,16 @@ from typing import Any, Mapping
 
 FLAG = "TCG_EBAY_SHARES_ENABLED"
 
-CARDS, BOOKS, FOOTBALL, OTHER = "CARDS", "BOOKS", "FOOTBALL", "OTHER"
+CARDS, BOOKS, FOOTBALL, OTHER, NARUTO = "CARDS", "BOOKS", "FOOTBALL", "OTHER", "NARUTO"
 CONSUMERS = (CARDS, BOOKS, FOOTBALL, OTHER)
+# NARUTO takes part only while its share is above 0 (``active``).
+ALL_CONSUMERS = CONSUMERS + (NARUTO,)
+_OPTIONAL = (NARUTO,)
 
 # Ledger job -> consumer. A collector run row carries no job name; it and the graded check are cards.
 _CARD_JOBS = frozenset({"", "GRADED_ASKING_V1"})
-_JOB_CONSUMER = {"BOOK_ASKING_PRICE_V1": BOOKS, "FOOTBALL_LISTING_SWEEP_V1": FOOTBALL}
+_JOB_CONSUMER = {"BOOK_ASKING_PRICE_V1": BOOKS, "FOOTBALL_LISTING_SWEEP_V1": FOOTBALL,
+                 "NARUTO_SET_SWEEP_V1": NARUTO}
 
 # (variable, default, lowest, highest). Defaults are today's own caps for books and football; OTHER
 # used at most 85 calls in a window between 18 and 24 Dec 2026. Books stay at or under 500 because
@@ -54,6 +64,8 @@ SHARE_VARIABLES = {
     BOOKS: ("TCG_EBAY_SHARE_BOOKS", 500, 0, 500),
     FOOTBALL: ("TCG_EBAY_SHARE_FOOTBALL", 300, 0, 1500),
     OTHER: ("TCG_EBAY_SHARE_OTHER", 150, 0, 500),
+    # 24 Dec 2026: the Naruto eBay UK set sweep. 0 = not a consumer (no call for it).
+    NARUTO: ("TCG_EBAY_SHARE_NARUTO", 0, 0, 500),
 }
 RELEASE_VARIABLE = ("TCG_EBAY_SHARE_RELEASE_PERCENT", 75, 50, 95)
 # Calls nobody plans for, so a counter a moment behind can never reach eBay's own limit.
@@ -92,9 +104,11 @@ def _bounded(variable: str, default: int, low: int, high: int) -> int:
 
 
 def configured() -> dict:
-    """``{"shares": {BOOKS, FOOTBALL, OTHER}, "release_percent"}`` from the environment, bounded."""
-    return {"shares": {name: _bounded(*spec) for name, spec in SHARE_VARIABLES.items()},
-            "release_percent": _bounded(*RELEASE_VARIABLE)}
+    """``{"shares": {BOOKS, FOOTBALL, OTHER[, NARUTO]}, "release_percent"}`` from the environment,
+    bounded. NARUTO is listed only while its share is above 0."""
+    shares = {name: _bounded(*spec) for name, spec in SHARE_VARIABLES.items()}
+    shares = {name: value for name, value in shares.items() if name not in _OPTIONAL or value > 0}
+    return {"shares": shares, "release_percent": _bounded(*RELEASE_VARIABLE)}
 
 
 def summary() -> dict:
@@ -111,7 +125,7 @@ def consumer_of(job: Any) -> str:
 
 def usage_by_consumer(rows: Any) -> dict:
     """Ledger rows ``(job, calls)`` added up by consumer. A row that does not read cleanly fails closed."""
-    used = dict.fromkeys(CONSUMERS, 0)
+    used = dict.fromkeys(ALL_CONSUMERS, 0)
     for row in rows:
         try:
             job, calls = row["job"], row["calls"]
@@ -140,7 +154,8 @@ def minimums(limit: int, shares: Mapping[str, int]) -> dict:
     If the configured shares would leave the cards under half of ``limit`` (a smaller eBay allowance),
     they shrink in proportion: deterministic, whole calls, rounded down."""
     usable = max(0, int(limit) - SAFETY_MARGIN)
-    others = {name: max(0, int(shares.get(name, 0))) for name in (BOOKS, FOOTBALL, OTHER)}
+    others = {name: max(0, int(shares.get(name, 0))) for name in (BOOKS, FOOTBALL, OTHER, NARUTO)}
+    others = {name: value for name, value in others.items() if name not in _OPTIONAL or value > 0}
     ceiling = int(usable * (1 - CARDS_MINIMUM_FRACTION))
     total = sum(others.values())
     if total > ceiling:
@@ -167,22 +182,30 @@ def allowance(consumer: str, window: Mapping[str, Any], used: Mapping[str, int],
     SHARE_USED (own minimum spent and nothing released yet), OTHERS_PROTECTED (eBay's remaining
     allowance is held for the others' unspent minimums), NO_ALLOWANCE (eBay has nothing left).
     """
-    if consumer not in CONSUMERS:
+    if consumer not in ALL_CONSUMERS:
         raise ShareRefused("UNKNOWN_CONSUMER")
     config = config or configured()
     release_percent = int(config["release_percent"])
     mins = minimums(window["limit"], config["shares"])
+    if consumer not in mins:
+        # An optional consumer with no share (NARUTO at 0) takes no call, protected or released.
+        return 0, {"consumer": consumer, "minimum": 0, "used_in_window": int(used.get(consumer, 0)),
+                   "protected_own": 0, "protected_others": 0, "released": False, "extra": 0,
+                   "ebay_remaining": int(window["remaining"]), "ebay_limit": int(window["limit"]),
+                   "ebay_reset": window["reset"].isoformat(), "release_percent": release_percent,
+                   "reason": "SHARE_ZERO"}
+    names = tuple(name for name in ALL_CONSUMERS if name in mins)
     available = max(0, int(window["remaining"]) - SAFETY_MARGIN)
     factor, released = _protection_factor(window, now, release_percent)
-    unspent = {name: max(0, mins[name] - max(0, int(used.get(name, 0)))) for name in CONSUMERS}
-    protected = {name: int(unspent[name] * factor) for name in CONSUMERS}
+    unspent = {name: max(0, mins[name] - max(0, int(used.get(name, 0)))) for name in names}
+    protected = {name: int(unspent[name] * factor) for name in names}
     total = sum(protected.values())
     if total > available:
         # Calls were spent that the ledger did not see: everyone's protection shrinks alike.
         protected = {name: value * available // total for name, value in protected.items()}
         total = sum(protected.values())
     free = available - total
-    extra = free // len(CONSUMERS) if released else 0
+    extra = free // len(names) if released else 0
     budget = protected[consumer] + extra
     detail = {"consumer": consumer, "minimum": mins[consumer], "used_in_window": int(used.get(consumer, 0)),
               "protected_own": protected[consumer], "protected_others": total - protected[consumer],

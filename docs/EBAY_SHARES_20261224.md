@@ -39,6 +39,7 @@ Our own numbers, all below eBay's: the collector's `MAX_DAILY` 4,500 a UTC day a
 | `TCG_EBAY_SHARE_BOOKS` | 500 | 0-500 (the book job's own 500 still applies) |
 | `TCG_EBAY_SHARE_FOOTBALL` | 300 | 0-1,500 |
 | `TCG_EBAY_SHARE_OTHER` | 150 | 0-500 |
+| `TCG_EBAY_SHARE_NARUTO` | 0 | 0-500 (24 Dec: the Naruto set sweep; 0 = not a consumer, the others unchanged) |
 | `TCG_EBAY_SHARE_RELEASE_PERCENT` | 75 | 50-95 |
 
 An unreadable value falls back to the default; one out of bounds is clamped. The cards (collector and
