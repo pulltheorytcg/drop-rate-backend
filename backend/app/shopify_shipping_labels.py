@@ -414,6 +414,46 @@ query DropRateShopifyShippingLabelDocuments($id: ID!) {
 """
 
 
+_FULFILMENT_ID_RE = re.compile(r"^gid://shopify/Fulfillment/\d{1,24}$")
+
+FULFILMENT_LABEL_QUERY = """
+query DropRateShopifyFulfilmentLabel($id: ID!) {
+  fulfillment(id: $id) {
+    id
+    order { id }
+    fulfillmentLineItems(first: 50) { nodes { lineItem { id } } }
+    shippingLabel { id }
+  }
+}
+"""
+
+
+async def read_fulfilment_label_gid(client: ShopifyAdminClient, fulfilment_gid: str, *, order_reference: str,
+                                    line_reference: str) -> str | None:
+    """The label Shopify holds for one exact fulfilment of one exact order line; never buys.
+
+    For a label bought in Shopify admin rather than through the app. Returns
+    None unless the fulfilment is the one asked for, belongs to the order and
+    contains the line: any mismatch is "no label", never a guess.
+    """
+    ensure_label_api_version(client.api_version)
+    if not _FULFILMENT_ID_RE.fullmatch(str(fulfilment_gid or "")):
+        raise ValueError("Invalid fulfilment ID")
+    order_gid = canonical_shopify_order_gid(order_reference)
+    line_gid = canonical_shopify_line_gid(line_reference)
+    data = await client.graphql(query=FULFILMENT_LABEL_QUERY, variables={"id": fulfilment_gid})
+    fulfilment = data.get("fulfillment")
+    if not isinstance(fulfilment, dict) or fulfilment.get("id") != fulfilment_gid:
+        return None
+    if (fulfilment.get("order") or {}).get("id") != order_gid:
+        return None
+    nodes = ((fulfilment.get("fulfillmentLineItems") or {}).get("nodes")) or []
+    if not any(isinstance(n, dict) and (n.get("lineItem") or {}).get("id") == line_gid for n in nodes):
+        return None
+    label_gid = str((fulfilment.get("shippingLabel") or {}).get("id") or "")
+    return label_gid if _LABEL_ID_RE.fullmatch(label_gid) else None
+
+
 async def read_shopify_label(client: ShopifyAdminClient, label_gid: str) -> dict[str, Any] | None:
     """One bought label's printable documents, read fresh each time; never buys.
 
