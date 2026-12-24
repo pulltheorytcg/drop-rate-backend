@@ -219,3 +219,11 @@ body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-it
 body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .hub-transaction-card:has(> .owner-sale-thumb){display:grid!important;grid-template-columns:36px minmax(0,1fr);column-gap:12px;align-items:start}
 body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .hub-transaction-card > .owner-sale-thumb{grid-column:1;grid-row:1 / span 3;width:36px;height:50px;margin-top:2px}
 body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .hub-transaction-card:has(> .owner-sale-thumb) > :not(.owner-sale-thumb){grid-column:2;min-width:0}
+
+/* Posted orders: one quiet closed row under the list (24 Dec). */
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-posted-group{margin:4px 0 0!important;padding:0!important;background:none!important;border:0!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-posted-group > summary{display:flex!important;align-items:center;justify-content:space-between;min-height:52px;padding:0 16px!important;background:var(--drui-surface);border:1px solid var(--drui-line);border-radius:var(--drui-radius-card);font-size:15px;font-weight:700;color:var(--drui-ink);list-style:none;cursor:pointer}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-posted-group > summary::-webkit-details-marker{display:none}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-posted-group > summary::after{content:"+";font-size:20px;font-weight:500;color:var(--drui-muted)}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-posted-group[open] > summary::after{content:"\2212"}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-posted-group[open] > summary{margin-bottom:12px}

@@ -1,3 +1,14 @@
+## 24 December 2026 — Sell: "To post" counts only orders not yet posted (branch `claude/confident-dirac-ig3gmy`; not merged, not deployed)
+
+- **Owner (24 Dec, recording):** eBay sales already posted "still show up as to post… it should move away after it's been posted".
+- **Cause:** the heading and the Collection chip showed the count of every paid order line. Posting was already being recorded (all five live lines have a posting record); the list just never moved them.
+- **Change:** `GET /api/v1/fulfilment/to-ship` also returns `to_post` (lines with no posting record, same owner-bound rows) and lists unposted lines first. The page shows that number, lists only those, and puts posted orders in one closed "Posted · N orders" group below. The Collection chip follows the same number ("N orders to post") and disappears at 0. Heading in the page source is now "To post". No migration, no switch, nothing written.
+- **Not changed:** what counts as posted. A label bought in Shopify, eBay's own shipping record, or the seller's "Mark as posted" each record posting, as before. So an order whose label is bought but whose parcel is not yet handed over shows under Posted (live example: #1006).
+- **Already in place for eBay (23 Dec):** every 15 minutes the app reads eBay's shipping record and records posted date and tracking number for the exact line. Delivery for eBay lines is still assumed 5 days after posting; there is no carrier feed for them.
+- **Tests:** `tests/ui/owner-fulfillment.cjs` (23 scenarios: one waiting and four posted; all posted; missing or bad `to_post` falls back to the full count; capped at the total), `tests/test_owner_fulfillment.py` (second count is owner-bound; unposted first), `tests/test_to_ship_label_coexistence.py`, `tests/test_order_labels.py`.
+- **Picture (example data):** `docs/ui/app-redesign-20261223/sell-posted-group-phone-390.png`.
+- **Not verified:** the real app; the owner's iPhone.
+
 ## 24 December 2026 — Sell: card pictures on orders and sold cards; item screen tidy (branch `claude/confident-dirac-ig3gmy`; not merged, not deployed)
 
 - **Owner (24 Dec, screen recording and two screenshots):** "the card thumbnails should also show up on the sell section"; of the item screen, "these look like ass too, they need improvement".
