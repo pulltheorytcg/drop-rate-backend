@@ -202,5 +202,29 @@ function fixture({shell=true,collect=true,loadShell=true,loadCollect=true,drop=n
     assert.match(f.doc.querySelector('#owner-top-valued-cards .owner-empty-inline:only-child').textContent,/No valuation data yet/,'other empty boxes untouched');
     f.close();checks++;
   }
+  { // Item screen tidy (24 Dec): light confirmation, channels as rows. Nothing that acts is hidden.
+    const css=read('drui-collect.css');
+    const rule=sel=>{const at=css.indexOf(sel+'{');assert.ok(at>=0,sel);return css.slice(at,css.indexOf('}',at));};
+    // Quantity is a stepper: minus, number, plus. The page's own two buttons, never hidden, still named for screen readers.
+    assert.match(rule('.owner-item-quantity > button:first-of-type::before'),/content:"\+"/);
+    assert.match(rule('.owner-item-quantity > button:last-of-type:not(:first-of-type)::before'),/content:"\\2212"/);
+    assert.match(rule('.owner-item-quantity > button:last-of-type:not(:first-of-type)'),/order:1/);
+    assert.match(rule('.owner-item-quantity > button'),/width:44px!important;[^}]*height:44px!important/,'touch size');
+    assert.match(rule('.owner-item-quantity > .owner-item-quantity-value'),/order:2/);
+    const inv=read('owner-inventory.js');
+    assert.ok(inv.includes('add.setAttribute("aria-label", "Add another copy")')&&inv.includes('remove.setAttribute("aria-label", "Remove this copy")'));
+    assert.match(rule('.owner-item-confirmation-actions > button.danger'),/background:var\(--drui-danger\)/);
+    assert.match(rule('.owner-item-confirmation'),/background:var\(--drui-tag-needs-bg\)/);
+    // Hidden: only the two lines that repeat the channel's own state. Never a button.
+    const hidden=css.split('\n').filter(line=>/owner-item-channel[^{]*\{display:none/.test(line));
+    assert.equal(hidden.length,1);
+    assert.match(hidden[0],/\.owner-item-channel-availability,[^{]*\.owner-item-channel-footnote\{display:none!important\}$/);
+    assert.ok(!/\.owner-item-(channel-action|confirmation-actions|quantity > button)[^{]*\{[^}]*display:none/.test(css));
+    // The removal question still names the exact copy (owner-inventory.cjs holds that); its request is unchanged.
+    const page=read('owner-inventory.js');
+    assert.match(page,/Remove \$\{item\.inventory_code\} from your collection/);
+    assert.ok(page.includes('apiRequest(`/api/v1/owner/inventory/${item.id}/withdraw`'));
+    checks++;
+  }
   console.log(`drui-collect: ${checks} checks passed`);
 })().catch(error=>{console.error(error);process.exit(1);});

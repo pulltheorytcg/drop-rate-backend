@@ -1,3 +1,16 @@
+## 24 December 2026 — Sell: card pictures on orders and sold cards; item screen tidy (branch `claude/confident-dirac-ig3gmy`; not merged, not deployed)
+
+- **Owner (24 Dec, screen recording and two screenshots):** "the card thumbnails should also show up on the sell section"; of the item screen, "these look like ass too, they need improvement".
+- **Sell pictures:** each order card and each sold card (phone list) shows a small picture. `GET /api/v1/fulfilment/to-ship` now returns `inventory_id` for each line: the seller's own item, from the same owner-bound join, no buyer detail. `owner-sale-pictures.js` asks the existing `/api/v1/inventory/{id}/image` route, which checks ownership and picks the picture by its own rules (the copy's approved photo, else the exact printing's reference picture, slab pictures only for graded cards). No picture leaves a blank tile. Only with `TCG_UI_SELL_ENABLED` on; near the screen, four at a time. No migration.
+- **Item screen (behind `TCG_UI_COLLECT_ENABLED`, `drui-collect.css`):** the removal question is a light amber box with a red "Confirm removal" and an outline "Cancel change"; selling channels are one row each (logo, then what is happening); "Item details" closed is one row.
+- **Quantity is a stepper (owner: "+ or - quantities should be simple enough to remove or add a card"):** minus, the number, plus. They are the page's own "Remove this copy" and "Add another copy" buttons (names kept for screen readers). A tap still only proposes the change; "Confirm" makes it, as before, so stock never changes on a stray tap.
+- **Removed from view on the item screen (still in the page):** the sentence explaining the two quantity buttons; the pill under each channel and the eBay footnote, which repeated the channel's own line.
+- **Not changed:** the removal question still names the exact copy's stock code. An existing test requires it, so the wrong copy cannot be removed by mistake.
+- **Tests:** `tests/ui/owner-sale-pictures.cjs` (new, 6 checks), `tests/ui/drui-collect.cjs` (12), `tests/test_owner_fulfillment.py` (the ID comes from the owner-bound join and is returned). `drui-collect-browser.py` and `drui-sell-browser.py` fixture parts: 0 failures.
+- **Pictures (example data):** `docs/ui/app-redesign-20261223/sell-pictures-orders-phone-390.png`, `item-tidy-phone-390-before-after.png`.
+- **Seen in the owner's recording, not fixed here:** "To post 5" counts orders already posted or delivered; next payout "~£0.00" beside "Awaiting clearance £72.08"; "Print label" opens a blank page for about four seconds and iOS then says the page did not finish loading; "Loading your account…" covers the two buttons for about five seconds on opening; "Payout account ready" is drawn as a button.
+- **Not verified:** the real app with real pictures; the owner's iPhone.
+
 ## 24 December 2026 — Pricing round two: football at two sellers, Naruto eBay UK sweep, Japanese-only figures, Dragon Ball feed back (switches off until released)
 
 - **Owner (24 Dec):** football rule "Let's change that rule then to have pricing for football"; Naruto eBay UK sweep "Let's do that then"; mixed-language Japanese guides "Change this to find a better solution that's accurate"; old Dragon Ball feed "Bring those back". Three child sessions, all served on Opus 5.5.

@@ -33,7 +33,7 @@ COLLECTOR_SELLER_FILES = (
     "grading-marker.js", "hub-experience.js", "hub-session.js", "inventory-groups.js", "owner-books.js",
     "owner-collectibles.js", "owner-fulfill-wizard.js", "owner-fulfillment.js", "owner-imports.js",
     "owner-inventory.js", "owner-labels.js", "owner-portal.js", "owner-quick-sell.js", "owner-scan-launch.js",
-    "owner-wanted.js", "order-labels.js", "psa-scan-check.js", "reference-library.js", "reference-value-display.js",
+    "owner-wanted.js", "owner-sale-pictures.js", "order-labels.js", "psa-scan-check.js", "reference-library.js", "reference-value-display.js",
     "scan-photos.js", "scan-sell.js", "scan-wanted.js", "scanner-flow.js", "scanner-instant.js",
     "slab-barcode-fallback.js", "slab-picture.js", "workspace-shell.js", "owner.html", "owner-join.html",
     "join.html", "seller-hub-launch.html",

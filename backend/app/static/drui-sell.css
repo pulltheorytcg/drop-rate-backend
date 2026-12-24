@@ -208,3 +208,14 @@ body.premium-hub[data-drui-sell-ready="on"] :is(#owner-view-sales,#owner-view-ba
 @media (min-width:1001px){
   body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > :is(#owner-dispatch-review,.owner-payout-tracker,.drui-sell-totals){width:100%;max-width:640px}
 }
+/* A picture beside each order and each sold card (owner, 24 Dec). The tile is drawn by owner-sale-pictures.js
+   from the seller's own item; with no picture it stays a quiet blank tile, so the rows still line up. */
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-sale-thumb{width:44px;height:62px;border-radius:4px;overflow:hidden;background:var(--drui-bg)}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-sale-thumb img{display:block;width:100%;height:100%;object-fit:cover}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item:has(> .owner-sale-thumb){grid-template-columns:44px minmax(0,1fr) auto}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item > .owner-sale-thumb{grid-column:1;grid-row:2 / span 2;align-self:center}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item:has(> .owner-sale-thumb) > :is(.owner-dispatch-product,.owner-dispatch-meta){grid-column:2}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item:has(> .owner-sale-thumb) > .drui-sell-price{grid-column:3}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .hub-transaction-card:has(> .owner-sale-thumb){display:grid!important;grid-template-columns:36px minmax(0,1fr);column-gap:12px;align-items:start}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .hub-transaction-card > .owner-sale-thumb{grid-column:1;grid-row:1 / span 3;width:36px;height:50px;margin-top:2px}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .hub-transaction-card:has(> .owner-sale-thumb) > :not(.owner-sale-thumb){grid-column:2;min-width:0}

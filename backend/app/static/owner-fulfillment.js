@@ -290,6 +290,7 @@
     for (const entry of rows) {
       const card = document.createElement("article");
       card.className = "owner-dispatch-item";
+      if (entry.inventory_id) card.dataset.inventoryId = String(entry.inventory_id);
       const head = document.createElement("div");
       head.className = "owner-dispatch-item-head";
       const ebay = entry.channel === "EBAY";
