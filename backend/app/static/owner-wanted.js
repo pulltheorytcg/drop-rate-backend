@@ -1,7 +1,7 @@
 /* Plan 31 engine 2: "Wanted now" on the seller's Home screen.
    Cards buyers are looking for that Drop Rate does not hold, with the current UK price, from GET /api/v1/wanted
    (refreshed nightly). Read only: nothing here adds, lists or sells; a seller who has one scans it as usual.
-   Values are text, never HTML. */
+   Each row carries the exact printing's reference picture when there is one. Values are text, never HTML. */
 "use strict";
 (() => {
   if (typeof apiRequest !== "function") return;
@@ -35,8 +35,66 @@
   const latest = home.querySelector(".owner-latest-panel");
   home.insertBefore(panel, latest || null);
 
+  // Pictures (owner, 24 Dec): the exact printing's reference picture, through the signed-in catalogue
+  // route, which finds it on the server from the card's own key. No address comes from this page, and
+  // another printing or language is never shown instead: with no picture the tile stays blank.
+  // Asked for when a row nears the screen, four at a time.
+  const AT_ONCE = 4, waiting = [];
+  let loading = 0;
+  function picturePath(card) {
+    const parts = String(card.card_key || "").split("|");
+    if (parts.length !== 4 || parts.some(part => !part)) return null;
+    const [provider, system_code, language, provider_id] = parts;
+    return "/api/v1/catalogue-browser/reference-image?" +
+      new URLSearchParams({provider, system_code, language, provider_id, size: "grid"});
+  }
+  async function picture(job) {
+    try {
+      const token = typeof state === "object" && state && state.session && state.session.access_token;
+      if (!token) return;
+      const response = await fetch(job.path, {headers: {Authorization: `Bearer ${token}`}});
+      if (!response.ok) return;
+      const blob = await response.blob();
+      if (!/^image\/(png|jpeg|webp)$/.test(blob.type) || !job.box.isConnected) return;
+      const url = URL.createObjectURL(blob), image = node("img");
+      image.alt = "";
+      image.decoding = "async";
+      image.addEventListener("load", () => { URL.revokeObjectURL(url); job.box.append(image); }, {once: true});
+      image.addEventListener("error", () => URL.revokeObjectURL(url), {once: true});
+      image.src = url;
+    } catch {
+      // A picture is extra: the row reads the same without it.
+    }
+  }
+  function drain() {
+    while (loading < AT_ONCE && waiting.length) {
+      loading += 1;
+      picture(waiting.shift()).finally(() => { loading -= 1; drain(); });
+    }
+  }
+  const ask = job => { waiting.push(job); drain(); };
+  const jobs = new WeakMap();
+  const seen = typeof IntersectionObserver === "function" ? new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      seen.unobserve(entry.target);
+      ask(jobs.get(entry.target));
+    }
+  }, {rootMargin: "300px"}) : null;
+  function thumb(card) {
+    const box = node("div", "owner-wanted-thumb");
+    box.setAttribute("aria-hidden", "true");
+    const path = picturePath(card);
+    if (path) {
+      const job = {box, path};
+      if (seen) { jobs.set(box, job); seen.observe(box); } else ask(job);
+    }
+    return box;
+  }
+
   function row(card) {
     const item = node("li", "owner-wanted-row");
+    item.append(thumb(card));
     const text = node("div", "owner-wanted-text");
     const meta = [card.number, card.set_name, card.language].filter(Boolean).join(" · ");
     text.append(node("strong", "owner-wanted-name", card.name || "Card"), node("span", "owner-wanted-meta", meta));

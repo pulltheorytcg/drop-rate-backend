@@ -186,5 +186,21 @@ function fixture({shell=true,collect=true,loadShell=true,loadCollect=true,drop=n
     for(const banned of ['.style.','style=','innerHTML','fetch(','apiRequest','localStorage','sessionStorage'])assert.ok(!js.includes(banned),banned);
     checks++;
   }
+  { // Weekly movers: no coverage box above the list (owner, 24 Dec); with no movers the box stays and says why.
+    const f=fixture();
+    assert.match(read('drui-collect.css'),/#owner-weekly-movers \.owner-empty-inline:not\(:only-child\)\{display:none!important\}/);
+    const summary={status:'READY',owned_item_count:592,current_value_item_count:3,current_value_product_count:2,comparable_item_count:3,stale_item_count:12,needs_details_item_count:1};
+    const mover={name:'Sakazuki',quantity:2,condition:'Near Mint',current_value:'0.72',change_pct:'30.91',change_value:'0.17'};
+    f.run(`renderOwnerInsightList('owner-weekly-movers',${JSON.stringify([mover])},true,${JSON.stringify(summary)})`);
+    const list=f.doc.getElementById('owner-weekly-movers');
+    assert.equal(list.querySelectorAll('.owner-insight-row').length,1);
+    assert.equal(list.querySelectorAll('.owner-empty-inline:not(:only-child)').length,1,'the box is the one the rule hides');
+    f.run(`renderOwnerInsightList('owner-weekly-movers',[],true,${JSON.stringify({...summary,status:'WAITING_FOR_HISTORY'})})`);
+    assert.equal(list.querySelectorAll('.owner-empty-inline:not(:only-child)').length,0,'with no movers the rule does not match');
+    assert.match(list.querySelector('.owner-empty-inline:only-child strong').textContent,/Not enough weekly history/);
+    f.run(`renderOwnerInsightList('owner-top-valued-cards',[],false)`);
+    assert.match(f.doc.querySelector('#owner-top-valued-cards .owner-empty-inline:only-child').textContent,/No valuation data yet/,'other empty boxes untouched');
+    f.close();checks++;
+  }
   console.log(`drui-collect: ${checks} checks passed`);
 })().catch(error=>{console.error(error);process.exit(1);});

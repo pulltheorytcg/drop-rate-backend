@@ -1,3 +1,12 @@
+## 24 December 2026 — First screen: no coverage box above weekly movers; wanted cards have pictures (branch `claude/confident-dirac-ig3gmy`; not merged, not deployed)
+
+- **Owner (24 Dec, phone screenshots):** "We should remove that information box in the weekly movers" and, of the wanted list, "We need thumbnails of those cards".
+- **Weekly movers:** with `TCG_UI_COLLECT_ENABLED` on, the "Weekly comparison coverage" box is hidden when movers are listed (`drui-collect.css`, one rule). With no movers the box is the only thing there and stays, since it says why. The founder dashboard's copy (`dashboard-shell.js`) is unchanged.
+- **Wanted list:** each row carries the exact printing's reference picture (`owner-wanted.js`, `owner-wanted.css`). The page sends the card's own key (provider, game, language, printing) to the existing signed-in route `/api/v1/catalogue-browser/reference-image`; the server finds the picture. No address comes from the page, and another printing or language is never shown instead. No picture, a provider failure or a signed-out page leaves a blank tile and the row reads as before. Asked for as a row nears the screen, four at a time. No switch, no server change, no migration.
+- **Production (read only, 24 Dec):** all 246 wanted cards have a reference picture address on a host the route accepts (205 Pokémon Japanese, 41 One Piece). Whether each host answers was not tested.
+- **Tests:** `tests/ui/owner-wanted-pictures.cjs` (7 checks, added to `npm test`), `tests/ui/drui-collect.cjs` (11 checks). Wanted list drawn at 390 px with example pictures: no sideways scroll, tile 44 by 62 px.
+- **Not verified:** the real app with real pictures; the owner's iPhone.
+
 ## 24 December 2026 — Comics: Marvel/DC crossovers listed under both publishers (switch off until released)
 
 - **Owner (24 Dec):** a comic is filed under whoever published it; a Marvel/DC crossover can sit under both.
