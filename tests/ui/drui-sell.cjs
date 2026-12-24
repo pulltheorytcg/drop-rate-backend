@@ -123,26 +123,75 @@ function fixture({shell=true,sell=true,loadShell=true,loadSell=true,drop=null}={
       [['To post','needs'],['Posted','done'],['On hold','needs'],['Drop Rate posts','plain'],['Sold on eBay','plain']]);
     f.close();checks++;
   }
-  { // Orders tidy: the stock code leaves the line a seller reads (kept as its tooltip); nothing else on the line changes.
+  { // Order cards (reworked 24 Dec): stock code off the line (kept as its tooltip), the price moved to the right of
+    // the name, the state marked for the stylesheet, repeats marked. Every figure and word is the page's own.
     const f=fixture();
-    const list=f.doc.getElementById('owner-dispatch-review')||f.doc.getElementById('owner-view-sales');
-    const card=(meta,posted)=>{const c=f.doc.createElement('article');c.className='owner-dispatch-item';
-      const m=f.doc.createElement('div');m.className='owner-dispatch-meta';m.textContent=meta;c.append(m);
-      if(posted!==undefined){const p=f.doc.createElement('p');p.className='owner-dispatch-posted';p.textContent=posted;c.append(p);}
-      list.append(c);return c;};
-    const a=card('INV-FFD574AADB5D477789D75C4A819E3E13 \u00b7 MEGA Dream ex \u00b7 \u00a347.67','Posted 19 Dec');
-    const b=card('151 \u00b7 \u00a36.92','Drop Rate posts this card for you.');
-    const c=card('INVENTORY set \u00b7 \u00a31.00');
-    await tick();
-    assert.equal(a.querySelector('.owner-dispatch-meta').textContent,'MEGA Dream ex \u00b7 \u00a347.67');
+    const list=f.doc.getElementById('owner-dispatch-list');
+    const el=(tag,cls,text)=>{const n=f.doc.createElement(tag);n.className=cls;n.textContent=text||'';return n;};
+    const card=({order,pill,meta,posted,delivery})=>{const c=el('article','owner-dispatch-item');
+      const head=el('div','owner-dispatch-item-head');head.append(el('strong','',order),el('span','owner-dispatch-pill',pill));
+      const fulfil=el('button','owner-dispatch-fulfill','Fulfill');
+      c.append(head,el('div','owner-dispatch-product','A card'),el('div','owner-dispatch-meta',meta));
+      if(posted)c.append(el('p','owner-dispatch-posted',posted));
+      if(delivery)c.append(el('p','owner-dispatch-delivery',delivery));
+      c.append(fulfil);list.append(c);return c;};
+    const a=card({order:'#1006',pill:'Posted',meta:'INV-FFD574AADB5D477789D75C4A819E3E13 \u00b7 MEGA Dream ex \u00b7 \u00a347.67',posted:'Posted 19 Dec',delivery:'Posted'});
+    const b=card({order:'#1007',pill:'Drop Rate posts',meta:'151 \u00b7 \u00a36.92',posted:'Drop Rate posts this card for you.'});
+    const c=card({order:'eBay order 01-2',pill:'Sold on eBay',meta:'INVENTORY set \u00b7 \u00a31,234.00'});
+    const d=card({order:'#1008',pill:'On hold',meta:'A set with no price'});
+    const e=card({order:'#1009',pill:'Posted',meta:'Clay Burst \u00b7 \u00a333.43',posted:'Posted 20 Dec',delivery:'In transit \u00b7 expected 23 Dec'});
+    await tick();await tick();
+    const meta=n=>n.querySelector('.owner-dispatch-meta').textContent,price=n=>n.querySelector('.drui-sell-price')?.textContent;
+    assert.deepEqual([a,b,c,d,e].map(meta),['MEGA Dream ex','151','INVENTORY set','A set with no price','Clay Burst']);
+    assert.deepEqual([a,b,c,d,e].map(price),['\u00a347.67','\u00a36.92','\u00a31,234.00',undefined,'\u00a333.43'],'the page\'s own figure, moved; none invented');
     assert.equal(a.querySelector('.owner-dispatch-meta').title,'INV-FFD574AADB5D477789D75C4A819E3E13');
-    assert.equal(b.querySelector('.owner-dispatch-meta').textContent,'151 \u00b7 \u00a36.92');
-    assert.equal(c.querySelector('.owner-dispatch-meta').textContent,'INVENTORY set \u00b7 \u00a31.00');
-    assert.deepEqual([a,b,c].map(n=>n.dataset.druiSellCard),['posted','open','open']);
+    assert.deepEqual([a,b,c,d,e].map(n=>n.dataset.druiSellCard),['posted','open','open','hold','posted']);
+    assert.deepEqual([a,c].map(n=>n.querySelector('.owner-dispatch-item-head strong').dataset.druiSellOrder),['number','named']);
+    assert.deepEqual([a,e].map(n=>n.querySelector('.owner-dispatch-delivery').dataset.druiSellRepeat),['true','false'],'only a line that repeats the label is marked');
+    assert.equal(a.querySelector('.owner-dispatch-fulfill').textContent,'Post this order');
+    // Drawn again by the page (a refresh): the same result, one price each.
+    a.querySelector('.owner-dispatch-meta').textContent='MEGA Dream ex \u00b7 \u00a348.00';
+    await tick();await tick();
+    assert.equal(a.querySelectorAll('.drui-sell-price').length,1);assert.equal(price(a),'\u00a348.00');assert.equal(meta(a),'MEGA Dream ex');
     const css=read('drui-sell.css');
     assert.match(css,/\.owner-dispatch-blockers\{display:none!important\}/);
-    assert.ok(!/\.owner-dispatch-(fulfill|mark-posted|remote-check)[^{]*\{[^}]*display:none/.test(css),'no action is hidden');
+    assert.match(css,/\.owner-dispatch-delivery\[data-drui-sell-repeat="true"\]\{display:none!important\}/);
+    // "Mark as posted" and the founders' check are never hidden. The walk-through is hidden only on a card that is
+    // posted or on hold.
+    assert.ok(!/\.owner-dispatch-(mark-posted|remote-check)[^{,]*\{[^}]*display:none/.test(css));
+    const hidden=css.split('\n').filter(line=>/\.owner-dispatch-fulfill\{[^}]*display:none/.test(line));
+    assert.equal(hidden.length,1);
+    assert.match(hidden[0],/\.owner-dispatch-item:is\(\[data-drui-sell-card="posted"\],\[data-drui-sell-card="hold"\]\) \.owner-dispatch-fulfill\{display:none!important\}$/);
     f.close();checks++;
+  }
+  { // Sold list: an "amount" that is words is marked as a note; a figure is not. Routine founder line marked; others not.
+    const f=fixture();
+    const sales=f.doc.getElementById('owner-view-sales');
+    const amount=text=>{const n=f.doc.createElement('strong');n.className='hub-transaction-amount';n.textContent=text;sales.append(n);return n;};
+    const amounts=['\u00a35.83','Fees not settled yet','~\u00a30.00','\u2014','-\u00a31.20'].map(amount);
+    const status=f.doc.getElementById('owner-dispatch-shopify-status');
+    await tick();
+    assert.deepEqual(amounts.map(n=>n.dataset.druiSellWords),['false','true','false','true','false']);
+    assert.equal(status.dataset.druiSellRoutine,'true');
+    status.textContent='Shopify could not be reached.';
+    await tick();
+    assert.equal(status.dataset.druiSellRoutine,'false','any other words in that slot stay');
+    f.close();checks++;
+  }
+  { // Totals: the page's own four figures, moved into a fold under the lists; closed until asked for.
+    const f=fixture();
+    const fold=f.doc.querySelector('#owner-view-sales > details.drui-sell-totals');
+    assert.ok(fold&&!fold.open);
+    assert.equal(fold.querySelector('summary').textContent,'Sales totals');
+    for(const id of ['owner-sales-revenue','owner-commission-total','owner-commission-rate','owner-lifetime-proceeds','owner-financial-completeness']){
+      assert.ok(fold.contains(f.doc.getElementById(id)),id);
+    }
+    f.run("byId('owner-sales-revenue').textContent='\u00a369.12'");
+    assert.equal(fold.querySelector('#owner-sales-revenue').textContent,'\u00a369.12','still written by the page');
+    const off=fixture({sell:false});
+    assert.equal(off.doc.querySelector('.drui-sell-totals'),null);
+    assert.equal(off.doc.querySelector('#owner-sales-revenue').closest('.owner-kpi-grid').parentElement.id,'owner-view-sales');
+    await tick();off.close();f.close();checks++;
   }
   { // Profile: one Payouts row. Orders and Sale breakdowns are inside Selling; the rows stay in the page, hidden by the stylesheet.
     const f=fixture();
@@ -160,13 +209,14 @@ function fixture({shell=true,sell=true,loadShell=true,loadSell=true,drop=null}={
     assert.equal(f.doc.querySelectorAll('.drui-sell-tabs').length,1);
     assert.equal(f.doc.querySelectorAll('.drui-sell-more').length,1);
     assert.equal(f.doc.querySelectorAll('.drui-sell-back').length,1);
+    assert.equal(f.doc.querySelectorAll('.drui-sell-totals').length,1);
     f.close();checks++;
   }
   { // Switch off, shell off, or shell script not run: nothing of this task is drawn and Sell opens the old screen.
     for(const options of [{sell:false},{shell:false},{loadShell:false}]){
       const f=fixture(options);
       assert.equal(f.doc.body.dataset.druiSellReady,undefined,JSON.stringify(options));
-      assert.equal(f.doc.querySelector('.drui-sell-tabs,.drui-sell-more,.drui-sell-back'),null);
+      assert.equal(f.doc.querySelector('.drui-sell-tabs,.drui-sell-more,.drui-sell-back,.drui-sell-totals,.drui-sell-price'),null);
       assert.equal(f.doc.querySelector('.owner-payout-tracker').parentElement.id,'owner-view-selling');
       const sellButton=[...f.doc.querySelectorAll('#drui-bar .drui-bar-item')].find(n=>n.textContent.trim()==='Sell');
       if(sellButton){sellButton.click();assert.equal(f.open(),'selling');}

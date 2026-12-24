@@ -20,27 +20,6 @@ body.premium-hub[data-drui-sell-ready="on"] :is(#owner-view-sales,#owner-view-ba
 body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales{display:flex;flex-direction:column;gap:16px}
 body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales.hidden{display:none}
 body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > *{margin:0!important}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > #owner-dispatch-review{order:1}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker{order:2}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > :not(#owner-dispatch-review,.owner-payout-tracker){order:3}
-/* An order to post: one main button. */
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-fulfill{min-height:48px!important;padding:0 20px!important;background:var(--drui-action)!important;border:1px solid var(--drui-action)!important;border-radius:var(--drui-radius-control)!important;color:#ffffff!important;font-size:15px!important;font-weight:700!important;box-shadow:none!important}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-fulfill:hover{background:var(--drui-action-hover)!important}
-
-/* Next payout: the page's own card, as one row. */
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker{display:grid!important;grid-template-columns:1fr auto;align-items:center;gap:4px 12px;padding:14px!important;background:var(--drui-surface)!important;border:1px solid var(--drui-line)!important;border-radius:var(--drui-radius-card)!important;box-shadow:none!important}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker .owner-payout-tracker-icon{display:none!important}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker .owner-payout-tracker-copy{grid-column:1;min-width:0}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker .owner-payout-tracker-copy > span{font-size:13px!important;color:var(--drui-muted)!important;letter-spacing:0!important;text-transform:none!important}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker .owner-payout-tracker-copy > strong{display:block;font-size:15px!important;font-weight:700!important;color:var(--drui-ink)!important}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker .owner-payout-tracker-copy > small{display:block;font-size:13px!important;color:var(--drui-muted)!important}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker .owner-payout-tracker-amount{grid-column:1;display:flex;align-items:baseline;gap:8px}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker .owner-payout-tracker-amount > strong{font-size:22px!important;font-weight:800!important;letter-spacing:-.03em;color:var(--drui-ink)!important}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker > button{grid-column:2;grid-row:1 / span 2;min-height:44px;padding:0 6px!important;background:none!important;border:0!important;box-shadow:none!important;color:var(--drui-action)!important;font-size:15px!important;font-weight:600!important}
-
-/* A sold card whose fees are not recorded says so in words (owner-portal.js); on a phone the words sit under the name. */
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .hub-transaction-heading{flex-wrap:wrap}
-
 /* ---- For sale ---- */
 /* Orders and Payouts are tabs now: the links to them from this screen, and its copy of the payout figures, give way. */
 body.premium-hub[data-drui-sell-ready="on"] #owner-view-selling :is(.hub-selling-destinations,.hub-selling-destination,[data-owner-jump="sales"],[data-owner-jump="balance"]){display:none!important}
@@ -106,34 +85,126 @@ body.premium-hub[data-drui-sell-ready="on"] #owner-view-selling .owner-hero-prim
 body.premium-hub[data-drui-sell-ready="on"] #owner-dispatch-review .owner-section-header > div:first-child{flex:0 0 auto}
 body.premium-hub[data-drui-sell-ready="on"] #owner-dispatch-review .owner-dispatch-actions{flex:0 0 auto;width:auto!important;margin-left:auto!important}
 
-/* Orders tidy (owner's phone check, 23 Dec): one clear title, one main action, quiet extras. */
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item{display:flex!important;flex-direction:column;gap:6px;padding:16px!important}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item > *{margin:0!important}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item-head{order:1;display:flex!important;align-items:center;justify-content:space-between;gap:8px}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item-head strong{font-size:13px!important;font-weight:500!important;color:var(--drui-muted)!important}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-product{order:0;font-size:17px!important;font-weight:700!important;line-height:1.3!important;color:var(--drui-ink)!important}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-meta{order:2;font-size:14px!important;color:var(--drui-muted)!important;letter-spacing:0!important;text-transform:none!important}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-problem{order:3;font-size:14px!important;font-weight:500!important;color:var(--drui-tag-needs-ink)!important}
+/* ---- Orders, reworked (owner, 24 Dec: "cleaner and smoother and simpler") ----
+   The approved Selling screen: orders are cards on the page itself, not boxes inside a box. Each
+   card reads top to bottom: order and state, the card and its price, one main button, then quiet
+   lines. Under the orders: next payout on one row, the sold list as one card of rows, and the
+   totals folded away. No request, figure or rule changes; with the switch off nothing here applies. */
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > #owner-dispatch-review{order:1}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker{order:2}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-panel:not(#owner-dispatch-review){order:3}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .drui-sell-totals{order:4}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > :not(#owner-dispatch-review,.owner-payout-tracker,.owner-panel,.drui-sell-totals){order:5}
+
+/* The list of orders has no frame of its own. */
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > #owner-dispatch-review{padding:0!important;border:0!important;background:none!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales #owner-dispatch-review .owner-section-header{padding:0 2px 10px!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales #owner-dispatch-count{color:var(--drui-muted);font-weight:700}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales #owner-dispatch-shopify-check{min-height:44px!important;padding:0 6px!important;background:none!important;border:0!important;box-shadow:none!important;color:var(--drui-action)!important;font-size:14px!important;font-weight:600!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales #owner-dispatch-shopify-status[data-drui-sell-routine="true"]{display:none!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales #owner-dispatch-shopify-status,body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales #owner-dispatch-message{margin:0 2px 10px!important;padding:0!important;border:0!important;background:none!important;font-size:14px!important;color:var(--drui-muted)!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales #owner-dispatch-list{display:flex!important;flex-direction:column;gap:12px}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-empty{margin:0!important;padding:20px 16px!important;background:var(--drui-surface);border:1px solid var(--drui-line);border-radius:var(--drui-radius-card);font-size:14px;color:var(--drui-muted)}
+
+/* One order. */
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item{display:grid!important;grid-template-columns:minmax(0,1fr) auto;gap:10px 12px;margin:0!important;padding:16px!important;background:var(--drui-surface)!important;border:1px solid var(--drui-line)!important;border-radius:var(--drui-radius-card)!important;box-shadow:none!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item > *{grid-column:1 / -1;margin:0!important;min-width:0}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item-head{grid-row:1;display:flex!important;align-items:center;justify-content:space-between;gap:8px}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item-head strong{font-size:13px!important;font-weight:600!important;color:var(--drui-muted)!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item-head strong[data-drui-sell-order="number"]::before{content:"Order "}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-product{grid-column:1;grid-row:2;align-self:end;font-size:16px!important;font-weight:700!important;line-height:1.3!important;color:var(--drui-ink)!important;overflow-wrap:anywhere}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-meta{grid-column:1;grid-row:3;align-self:start;margin-top:-8px!important;font-size:13px!important;color:var(--drui-muted)!important;letter-spacing:0!important;text-transform:none!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-meta:empty{display:none}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .drui-sell-price{grid-column:2;grid-row:2 / span 2;align-self:center;font-size:16px;font-weight:800;letter-spacing:-.01em;color:var(--drui-ink);white-space:nowrap}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-problem{padding:10px 12px;border-radius:10px;background:var(--drui-tag-needs-bg);font-size:14px!important;font-weight:500!important;line-height:1.4;color:var(--drui-tag-needs-ink)!important}
 body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-blockers{display:none!important}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-posting{order:4;border:0!important;padding:8px 0 0!important;display:flex;flex-direction:column;gap:6px}
+
+/* The one main button: the label when the app has it, else "Post this order". */
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales :is(.owner-dispatch-fulfill,.owner-label-button){display:flex!important;align-items:center;justify-content:center;width:100%!important;min-height:48px!important;padding:0 20px!important;background:var(--drui-action)!important;border:1px solid var(--drui-action)!important;border-radius:var(--drui-radius-control)!important;color:#ffffff!important;font-size:15px!important;font-weight:700!important;box-shadow:none!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales :is(.owner-dispatch-fulfill,.owner-label-button):hover{background:var(--drui-action-hover)!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-label-button:disabled{opacity:.6}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-label-box{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px 12px;padding:0!important;border:0!important;background:none!important;box-shadow:none!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-label-box > *{margin:0!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-label-box > :is(.owner-label-button,p,form){flex:1 0 100%}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-label-note,body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-posting-help,body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .order-label-help{font-size:13px!important;line-height:1.45!important;color:var(--drui-muted)!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-label-note:empty{display:none}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-label-state{font-size:14px!important;font-weight:600!important;color:var(--drui-ink)!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-label-link{min-height:44px;padding:0!important;white-space:nowrap;background:none!important;border:0!important;box-shadow:none!important;color:var(--drui-action)!important;font-size:13px!important;font-weight:600!important;text-decoration:none!important}
+/* With the app's label as the way to post, the by-hand form stays out of the way. */
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item[data-label-route="app"] :is(.owner-dispatch-posting-form,.owner-dispatch-posting-help){display:none!important}
+/* One main button a card: the label; else "Mark as posted"; else the walk-through. Where one of the
+   first two is there, the walk-through ("Post this order") is a quiet link beside the founders' check. */
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item[data-label-route="app"] .owner-dispatch-action-row,body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item:has(.owner-dispatch-mark-posted) .owner-dispatch-action-row{justify-content:space-between}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item[data-label-route="app"] .owner-dispatch-fulfill,body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item:has(.owner-dispatch-mark-posted) .owner-dispatch-fulfill{flex:0 0 auto;width:auto!important;min-height:44px!important;padding:0 2px!important;background:none!important;border:0!important;color:var(--drui-action)!important;font-size:14px!important;font-weight:600!important}
+/* A posted card has nothing left to post, and a held one must not be posted: the walk-through gives way. */
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item:is([data-drui-sell-card="posted"],[data-drui-sell-card="hold"]) .owner-dispatch-fulfill{display:none!important}
+
+/* Quiet lines under the button. */
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-posting{display:flex;flex-direction:column;gap:8px;padding:0!important;border:0!important}
 body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-posting > *{margin:0!important}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-posting p{font-size:14px!important}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-deadline,body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .order-label-deadline{font-weight:600!important}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .order-label-panel{border:0!important;background:none!important;padding:0!important;box-shadow:none!important;display:flex;flex-wrap:wrap;gap:2px 10px;align-items:baseline}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-posting p{font-size:14px!important;line-height:1.4!important;color:var(--drui-ink)}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-posting a{color:var(--drui-action)!important;font-weight:600;text-decoration:none!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-delivery[data-drui-sell-repeat="true"]{display:none!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales :is(.owner-dispatch-deadline,.order-label-deadline){font-size:14px!important;font-weight:600!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-deadline.is-overdue{color:var(--drui-tag-needs-ink)!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .order-label-panel{display:flex;flex-direction:column;gap:4px;padding:0!important;border:0!important;background:none!important;box-shadow:none!important}
 body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .order-label-panel > *{margin:0!important}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .order-label-state{font-size:14px!important;font-weight:600!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .order-label-state{font-size:14px!important;font-weight:700!important;color:var(--drui-ink)!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-timeline > summary{min-height:44px;display:flex;align-items:center;font-size:14px!important;font-weight:600!important;color:var(--drui-action)!important;cursor:pointer}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-timeline ol{margin:0!important;padding:0 0 4px 18px!important;font-size:13px;color:var(--drui-muted)}
 body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-posting-form{display:flex!important;flex-wrap:wrap;gap:8px;align-items:center}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-posting-form input{flex:1 1 220px;min-width:0;min-height:44px!important}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-posting-form .owner-dispatch-mark-posted{flex:0 0 auto;min-height:44px!important;padding:0 14px!important;background:var(--drui-surface)!important;color:var(--drui-ink)!important;border:1px solid var(--drui-ink)!important;border-radius:10px!important;box-shadow:none!important;font-weight:600!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-posting-form input{flex:1 0 100%;min-width:0;min-height:48px!important;border-radius:var(--drui-radius-control)!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-posting-form .owner-dispatch-mark-posted{flex:1 0 100%;min-height:48px!important;padding:0 16px!important;background:var(--drui-action)!important;color:#ffffff!important;border:1px solid var(--drui-action)!important;border-radius:var(--drui-radius-control)!important;box-shadow:none!important;font-size:15px!important;font-weight:700!important}
 body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-posting-form p{flex:1 0 100%}
 body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-posting-form p:empty,body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-remote-status:empty{display:none!important}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-action-row{order:5;display:flex!important;flex-wrap:wrap;align-items:center;gap:8px 14px;padding-top:6px}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-action-row .owner-dispatch-fulfill{flex:1 1 auto}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-remote-check{min-height:44px!important;padding:0 4px!important;background:none!important;border:0!important;box-shadow:none!important;color:var(--drui-action)!important;font-weight:600!important}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-remote-status{order:6;font-size:13px!important}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item[data-drui-sell-card="posted"] .owner-dispatch-posting{padding-top:2px!important}
-/* Postage label area (24 Dec): the label sits under the order details as the one main action. */
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-label-box{order:4;border:1px solid var(--drui-line)!important;border-radius:12px!important;background:var(--drui-surface)!important;padding:14px!important}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-label-box .owner-label-button{width:100%;background:var(--drui-action)!important;color:#ffffff!important}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item[data-label-route="app"] .owner-dispatch-posting-form,body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item[data-label-route="app"] .owner-dispatch-posting-help{display:none!important}
-body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-item[data-label-route="app"] .owner-dispatch-fulfill{background:var(--drui-surface)!important;color:var(--drui-ink)!important;border:1px solid var(--drui-line)!important;box-shadow:none!important}
+/* Where the money is: the card's last line, as on the approved screen. */
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-money{padding-top:12px!important;border-top:1px solid var(--drui-line);font-size:13px!important;color:var(--drui-muted)!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-posting > .owner-dispatch-money:first-child{padding-top:0!important;border-top:0}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-action-row{display:flex!important;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:4px 14px}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-action-row .owner-dispatch-fulfill{flex:1 0 100%}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-remote-check{min-height:44px!important;padding:0 2px!important;background:none!important;border:0!important;box-shadow:none!important;color:var(--drui-muted)!important;font-size:13px!important;font-weight:600!important}
+/* A row of quiet links keeps its 44 px touch height without padding out the foot of the card. */
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-action-row{margin-bottom:-10px!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-action-row:has(> .owner-dispatch-fulfill:only-child){margin-bottom:0!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .owner-dispatch-remote-status{font-size:13px!important;color:var(--drui-muted)!important}
+
+/* Next payout: one row. */
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker{display:grid!important;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 12px;padding:14px 16px!important;background:var(--drui-surface)!important;border:1px solid var(--drui-line)!important;border-radius:var(--drui-radius-card)!important;box-shadow:none!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker .owner-payout-tracker-icon,body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker #owner-next-payout-basis{display:none!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker .owner-payout-tracker-copy{display:block!important;grid-column:1;min-width:0;font-size:13px;color:var(--drui-muted)}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker .owner-payout-tracker-copy > :is(span,strong){display:inline!important;font-size:13px!important;font-weight:600!important;color:var(--drui-muted)!important;letter-spacing:0!important;text-transform:none!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker .owner-payout-tracker-copy > strong::before{content:" · "}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker .owner-payout-tracker-amount{grid-column:1;display:flex;flex-direction:row-reverse;justify-content:flex-end;align-items:center;gap:8px}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker .owner-payout-tracker-amount > strong{font-size:22px!important;font-weight:800!important;letter-spacing:-.03em;color:var(--drui-ink)!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker .owner-payout-tracker-status{padding:3px 8px!important;border:0!important;border-radius:999px!important;background:var(--drui-tag-detail-bg)!important;color:var(--drui-tag-detail-ink)!important;font-size:11px!important;font-weight:700!important;letter-spacing:0!important;text-transform:none!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker .owner-payout-tracker-status:empty{display:none!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > .owner-payout-tracker > button{grid-column:2;grid-row:1 / span 2;min-height:44px;padding:0 2px!important;background:none!important;border:0!important;box-shadow:none!important;color:var(--drui-action)!important;font-size:14px!important;font-weight:600!important}
+
+/* Totals, folded away under the lists. */
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .drui-sell-totals{background:var(--drui-surface);border:1px solid var(--drui-line);border-radius:var(--drui-radius-card)}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .drui-sell-totals > summary{display:flex;align-items:center;justify-content:space-between;min-height:52px;padding:0 16px;font-size:15px;font-weight:700;color:var(--drui-ink);cursor:pointer;list-style:none}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .drui-sell-totals > summary::-webkit-details-marker{display:none}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .drui-sell-totals > summary::after{content:"Show";font-size:14px;font-weight:600;color:var(--drui-action)}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .drui-sell-totals[open] > summary::after{content:"Hide"}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .drui-sell-totals .owner-kpi-grid{border:0!important;border-top:1px solid var(--drui-line)!important;border-radius:0!important;background:none!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .drui-sell-totals .owner-kpi-card > small:not([id]){display:none!important}
+body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales .drui-sell-totals .owner-kpi-card > strong{font-size:16px!important;text-transform:lowercase}
+
+/* Sold cards, payouts and sale breakdowns on a phone: one card of rows in place of a box per line.
+   Name on the left, amount on the right; an amount that is words ("Fees not settled yet") reads as a note. */
+body.premium-hub[data-drui-sell-ready="on"] :is(#owner-view-sales,#owner-view-balance,#owner-view-settlements) .hub-transaction-card{padding:14px 0 6px!important;background:none!important;border:0!important;border-top:1px solid var(--drui-line)!important;border-radius:0!important}
+body.premium-hub[data-drui-sell-ready="on"] :is(#owner-view-sales,#owner-view-balance,#owner-view-settlements) .hub-transaction-card:first-child{border-top:0!important;padding-top:4px!important}
+body.premium-hub[data-drui-sell-ready="on"] :is(#owner-view-sales,#owner-view-balance,#owner-view-settlements) .hub-transaction-heading{display:grid!important;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:4px 12px}
+body.premium-hub[data-drui-sell-ready="on"] :is(#owner-view-sales,#owner-view-balance,#owner-view-settlements) .hub-transaction-heading h3{font-size:15px!important;font-weight:600!important;line-height:1.35!important;color:var(--drui-ink)!important}
+body.premium-hub[data-drui-sell-ready="on"] :is(#owner-view-sales,#owner-view-balance,#owner-view-settlements) .hub-transaction-amount{font-size:15px!important;font-weight:800!important;color:var(--drui-ink)!important}
+body.premium-hub[data-drui-sell-ready="on"] :is(#owner-view-sales,#owner-view-balance,#owner-view-settlements) .hub-transaction-amount[data-drui-sell-words="true"]{max-width:130px;font-size:13px!important;font-weight:600!important;line-height:1.35;color:var(--drui-muted)!important;white-space:normal!important;text-align:right}
+body.premium-hub[data-drui-sell-ready="on"] :is(#owner-view-sales,#owner-view-balance,#owner-view-settlements) .hub-transaction-meta{margin-top:6px!important;align-items:center;font-size:13px!important;color:var(--drui-muted)!important}
+body.premium-hub[data-drui-sell-ready="on"] :is(#owner-view-sales,#owner-view-balance,#owner-view-settlements) .hub-transaction-status{padding:2px 8px!important;border:0!important;border-radius:999px!important;background:var(--drui-tag-detail-bg)!important;color:var(--drui-tag-detail-ink)!important;font-size:12px!important;font-weight:600!important;text-transform:none!important}
+body.premium-hub[data-drui-sell-ready="on"] :is(#owner-view-sales,#owner-view-balance,#owner-view-settlements) .hub-transaction-detail{margin-top:2px!important;padding-top:0!important;border-top:0!important}
+body.premium-hub[data-drui-sell-ready="on"] :is(#owner-view-sales,#owner-view-balance,#owner-view-settlements) .hub-transaction-detail > summary{padding:0!important;display:flex;align-items:center;font-size:13px!important;font-weight:600!important;color:var(--drui-action)!important;list-style:none}
+body.premium-hub[data-drui-sell-ready="on"] :is(#owner-view-sales,#owner-view-balance,#owner-view-settlements) .hub-transaction-detail > summary::-webkit-details-marker{display:none}
+body.premium-hub[data-drui-sell-ready="on"] :is(#owner-view-sales,#owner-view-balance,#owner-view-settlements) .hub-transaction-detail dl{margin:0 0 10px!important;padding:12px;border-radius:10px;background:var(--drui-bg);font-size:13px!important}
+/* On a wide screen the order cards keep a readable width; the sold table uses the room. */
+@media (min-width:1001px){
+  body.premium-hub[data-drui-sell-ready="on"] #owner-view-sales > :is(#owner-dispatch-review,.owner-payout-tracker,.drui-sell-totals){width:100%;max-width:640px}
+}

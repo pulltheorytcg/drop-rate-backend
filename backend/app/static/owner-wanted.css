@@ -4,7 +4,10 @@
 .owner-wanted-list{list-style:none;margin:0;padding:4px 18px 4px}
 .owner-wanted-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--hub-line,#eef2f6)}
 .owner-wanted-row:last-child{border-bottom:0}
-.owner-wanted-text{display:flex;flex-direction:column;min-width:0}
+.owner-wanted-text{display:flex;flex-direction:column;flex:1 1 auto;min-width:0}
+/* The printing's reference picture; a blank tile of the same size when there is none, so rows line up. */
+.owner-wanted-thumb{flex:0 0 44px;width:44px;height:62px;border-radius:4px;overflow:hidden;background:var(--hub-input,#eef2f6)}
+.owner-wanted-thumb img{display:block;width:100%;height:100%;object-fit:cover}
 .owner-wanted-name{font-weight:600;overflow-wrap:anywhere}
 .owner-wanted-meta{font-size:.85em;color:var(--hub-muted,#5b6573)}
 .owner-wanted-why{font-size:.85em;font-weight:600;color:var(--hub-accent,#1f5fa8)}
