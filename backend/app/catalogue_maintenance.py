@@ -89,7 +89,7 @@ SOURCE_REVISIONS={'cardtrader_sealed':4,'one_piece_official':3,'punk':2,
 REFERENCE_JOB_REVISION=25
 ONE_PIECE_BASE_RECOVERY_JOB='ONE_PIECE_OFFICIAL_BASE_GUIDES'
 POKEWALLET_JOB_REVISION=11  # Run verified Cardmarket release-code matcher once on deploy.
-POKEWALLET_DBS_JOB_REVISION=3
+POKEWALLET_DBS_JOB_REVISION=4  # 24 Dec 2026: Cardmarket quotes only, no TCGplayer USD fallback.
 # At most 18 DBS + 10 One Piece + 7 Japanese Pokémon free requests/hour.
 # service consumes <=840/day of the provider's shared 1,000/day allowance,
 # leaving >=160/day for other legitimate application activity. All clients
@@ -696,7 +696,9 @@ async def daily_pass(pool,settings):
             # three jobs calls PokeWallet or writes a receipt, even with a key set.
             pokewallet_key=(getattr(settings,'pokewallet_api_key',None)
                             if getattr(settings,'pokewallet_enabled',False) else None)
-            if pokewallet_key:
+            # 24 Dec 2026: the One Piece job has its own switch (default off), so
+            # bringing back the Dragon Ball feed does not bring back One Piece.
+            if pokewallet_key and getattr(settings,'pokewallet_one_piece_enabled',False):
                 prior=latest.get('POKEWALLET_PRICES')
                 importer_revision=(POKEWALLET_JOB_REVISION*10 +
                     int(getattr(settings,'pokewallet_pricing_apply_enabled',False)) +
@@ -743,7 +745,8 @@ async def daily_pass(pool,settings):
                 prior=latest.get('POKEWALLET_DBS_PRICES')
                 importer_revision=(POKEWALLET_DBS_JOB_REVISION*10 +
                     int(getattr(settings,'pokewallet_dragon_ball_apply_enabled',False)) +
-                    100*int(getattr(settings,'pokewallet_pricing_coverage_first_enabled',False)))
+                    100*int(getattr(settings,'pokewallet_pricing_coverage_first_enabled',False)) +
+                    1000*int(getattr(settings,'pokewallet_dragon_ball_refresh_only_enabled',False)))
                 if (prior is None or prior['started_at']<hourly_slot(now)
                         or (prior.get('report') or {}).get('importer_revision')!=importer_revision):
                     last_cursor=(prior.get('report') or {}).get('cursor') if prior else None
@@ -764,7 +767,8 @@ async def daily_pass(pool,settings):
                         request_limit=min(DBS_HOURLY_REQUEST_BUDGET,
                             getattr(settings,'pokewallet_dragon_ball_request_limit',35)),
                         previous_cursor=last_cursor,
-                        coverage_first=getattr(settings,'pokewallet_pricing_coverage_first_enabled',False))
+                        coverage_first=getattr(settings,'pokewallet_pricing_coverage_first_enabled',False),
+                        refresh_only=getattr(settings,'pokewallet_dragon_ball_refresh_only_enabled',False))
                     await receipt(pool,actor,'POKEWALLET_DBS_PRICES',
                                   'INCOMPLETE' if result.get('provider_failures') or result.get('reason') else 'COMPLETE',
                                   {'importer_revision':importer_revision,**result,
@@ -892,6 +896,17 @@ async def daily_pass(pool,settings):
                     coverage_recorded=True
             except Exception as exc:
                 log.error('CARDTRADER_JAPANESE_GUIDES_FAILED %s',type(exc).__name__)
+            # Japanese-language figures for Japanese rows showing a mixed Cardmarket guide
+            # (24 Dec 2026). Off unless TCG_JAPANESE_LANGUAGE_PRICES_ENABLED; dry run unless its
+            # apply switch; hourly by its own receipt; never stops the rest of this pass.
+            try:
+                from .japanese_language_prices import maintenance_pass as japanese_language_pass
+                japanese_language=await japanese_language_pass(pool,actor,settings)
+                if japanese_language and japanese_language.get('writes_applied'):
+                    await record_coverage_safely(pool,actor)
+                    coverage_recorded=True
+            except Exception as exc:
+                log.error('JAPANESE_LANGUAGE_PRICES_FAILED %s',type(exc).__name__)
             # Drop Rate's own rules-verified 04:00 UK catalogue values.
             # This runs inside the existing worker lock/capacity guard and
             # never mutates founder/consignor inventory or Shopify directly.

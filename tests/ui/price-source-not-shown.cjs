@@ -133,7 +133,9 @@ let checks = 0;
     ["observed wins", {reference_value: {status: "AVAILABLE", method: "CATALOGUE_EBAY_V4", market_value_minor: 2499, checked_at: when}, football_price: figure}, "£24.99"],
     ["details first", {reference_value: {status: "NEEDS_DETAILS", market_value_minor: null}, football_price: figure}, "Confirm details for value"],
     ["expired", {football_price: {...figure, expires_at: "2020-01-01T00:00:00Z"}}, "Value unavailable"],
-    ["two sellers", {football_price: {...figure, seller_count: 2}}, "Value unavailable"],
+    // 24 Dec 2026: the server sends a two-seller figure only while TCG_FOOTBALL_MIN_SELLERS=2.
+    ["two sellers", {football_price: {...figure, seller_count: 2}}, "£64.99"],
+    ["one seller", {football_price: {...figure, seller_count: 1}}, "Value unavailable"],
     ["not display-only", {football_price: {...figure, use: "MARKET_VALUE"}}, "Value unavailable"],
     ["text amount", {football_price: {...figure, estimate_minor: "6499"}}, "Value unavailable"],
   ];
@@ -146,7 +148,9 @@ let checks = 0;
     assert.equal(about, "", "football " + name);
     if (expected === "£64.99") {
       assert.equal(compact, "£64.99", name);
-      assert.equal(founder.text(item, money), "UK asking (football, 3+ sellers): £64.99 · 4 sellers", name);
+      const rule = item.football_price.seller_count === 2 ? "2 sellers, lower ask" : "4 sellers, median";
+      assert.equal(founder.text(item, money), "UK asking (football, " + rule + "): £64.99 · "
+        + item.football_price.seller_count + " sellers", name);
       assert.ok(founder.description(item).includes("computed " + date), name + ": founder date");
       assert.match(founder.description(item), /not counted in totals, never a sell or listing price/, name);
     }

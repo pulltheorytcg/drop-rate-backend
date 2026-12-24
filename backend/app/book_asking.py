@@ -80,7 +80,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import comic_scope, ebay_window
+from . import comic_scope, ebay_shares, ebay_window
 from .access_control import require_platform_admin, require_platform_admin_request
 from .auth import AuthenticatedUser, require_user
 from .book_ebay_context import PASS_GUARD_CODES, BookListingContextService, edition_target
@@ -671,6 +671,8 @@ async def window_plan(pool: Any, actor: Any, settings: Any, *, now: datetime, qu
     except Exception as exc:  # noqa: BLE001 - an unreadable allowance means no Browse call
         return {"budget": 0, "reason": "BROWSE_QUOTA_UNREADABLE", "plan": {"error_class": type(exc).__name__}}
     start = ebay_window.window_start(window)
+    if ebay_shares.enabled():
+        return await _shared_window_plan(pool, actor, window, start, now=now, paced=paced, max_calls=max_calls)
     used = await _used_in_window(pool, actor, start)
     budget, detail = ebay_window.plan_budget(
         window, used, WINDOW_SHARE, now, pass_max_calls=max_calls,
@@ -685,6 +687,43 @@ async def window_plan(pool: Any, actor: Any, settings: Any, *, now: datetime, qu
             reason = "CARDS_FIRST"
         else:
             reason = "PACED"
+    return {"budget": budget, "plan": detail, "reset": window["reset"], "start": start, "reason": reason}
+
+
+async def _usage_by_consumer(pool: Any, actor: Any, start: datetime) -> dict:
+    async with user_connection(pool, actor, f"book-asking-shares:{uuid4()}", readonly_snapshot=True) as connection:
+        await require_platform_admin(connection)
+        return await ebay_shares.read_usage(connection, start)
+
+
+async def _shared_window_plan(pool: Any, actor: Any, window: dict, start: datetime, *, now: datetime,
+                              paced: bool, max_calls: int) -> dict:
+    """``window_plan`` with fair shares on (``ebay_shares``): the books' guaranteed minimum in eBay's
+    window, protected from the others until the release point, plus a quarter of what is released.
+    The book job's own 500 a window (``WINDOW_SHARE``, checked again before every call) still holds.
+    Reasons: SHARE_COUNTER_UNREADABLE (fail closed), DAILY_CALL_LIMIT, SHARES_PROTECTED, PACED."""
+    base = {"window_start": start.isoformat(), "shares": ebay_shares.summary()}
+    try:
+        used = await _usage_by_consumer(pool, actor, start)
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 - ShareRefused or the database: no call
+        return {"budget": 0, "reason": "SHARE_COUNTER_UNREADABLE", "plan": base, "reset": window["reset"],
+                "start": start}
+    budget, detail = ebay_shares.paced_allowance(
+        ebay_shares.BOOKS, window, used, now, pass_max_calls=max_calls,
+        pace_seconds=PACE_SECONDS if paced else int(window["seconds"]))
+    own = used[ebay_shares.BOOKS]
+    budget = min(budget, max(0, WINDOW_SHARE - own))
+    detail.update(base)
+    reason = None
+    if budget < CALLS_PER_EDITION:
+        if WINDOW_SHARE - own < CALLS_PER_EDITION or detail.get("reason") == "SHARE_USED":
+            reason = "DAILY_CALL_LIMIT"
+        elif detail.get("reason") == "PACED":
+            reason = "PACED"
+        else:
+            reason = "SHARES_PROTECTED"
     return {"budget": budget, "plan": detail, "reset": window["reset"], "start": start, "reason": reason}
 
 

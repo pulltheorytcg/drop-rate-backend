@@ -15,7 +15,9 @@ window.DropRateReferenceSource = Object.freeze({
   },
   // Football (20 Dec 2026): founders see the basis, sellers and date behind the bare figure.
   footballText(figure, money) {
-    return "UK asking (football, 3+ sellers): " + money(figure.estimate_minor) + " · " + figure.seller_count + " sellers";
+    // Two sellers (24 Dec 2026, TCG_FOOTBALL_MIN_SELLERS=2): the lower of the two asks.
+    const rule = figure.seller_count === 2 ? "2 sellers, lower ask" : figure.seller_count + " sellers, median";
+    return "UK asking (football, " + rule + "): " + money(figure.estimate_minor) + " · " + figure.seller_count + " sellers";
   },
   dropRateDescription(figure) {
     if (figure.price_kind === "FOOTBALL_LISTING_PRICE") {

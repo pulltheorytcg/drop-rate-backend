@@ -62,7 +62,7 @@ from uuid import UUID, uuid4
 from .catalogue_asking import (
     HASH_NUMBER, NOT_THE_CARD, PARALLEL_WORDS, StopPass, Store, _print_runs, _season_in_text, _season_years,
 )
-from . import ebay_window
+from . import ebay_shares, ebay_window
 from .ebay_official_client import EbayApiError
 from .reference_asking_estimator import (
     _MULTI_RE, _number_parts, _text, _title_number, graded_trigger, listing_terms,
@@ -526,19 +526,25 @@ def productive(known: Mapping[str, Any]) -> bool:
 
 
 def plan_lines(line_keys: Iterable[tuple[str, str]], state: Mapping[tuple[str, str], Mapping[str, Any]],
-               now: datetime, *, demand: Iterable[tuple[str, str]] = (), keep_fresh: bool = False) -> list[tuple[str, str]]:
+               now: datetime, *, demand: Iterable[tuple[str, str]] = (), keep_fresh: bool = False,
+               priced: Iterable[tuple[str, str]] = ()) -> list[tuple[str, str]]:
     """Lines due a sweep, in order: lines with held or wanted cards (``demand``), a sweep already
     part-way through, lines never swept, then the longest since its last full sweep. Newest season
     first inside each group. A line swept in full in the last seven days is not due.
 
     ``keep_fresh``: a productive line (``productive``) is due after ``FRESH_RESWEEP`` and comes
-    after part-way sweeps and before never-swept lines, the highest share of matches first."""
-    wanted = set(demand)
+    after part-way sweeps and before never-swept lines, the highest share of matches first.
+
+    ``priced`` (24 Dec 2026): lines holding a price that is still shown. With ``keep_fresh`` such a
+    line is due after ``FRESH_RESWEEP`` like a productive one, even below the productive threshold
+    (a two-seller price can come from a line matching under 1 in 20), so its prices (three-day life)
+    are re-read before they expire instead of resting seven days."""
+    wanted, priced = set(demand), set(priced)
     due = []
     for key in set(line_keys):
         known = state.get(key) or {}
         offset, completed = int(known.get("next_offset") or 0), known.get("last_completed_at")
-        fresh = keep_fresh and completed is not None and productive(known)
+        fresh = keep_fresh and completed is not None and (productive(known) or key in priced)
         rest = FRESH_RESWEEP if fresh else RESWEEP_AFTER
         if not offset and completed is not None and now - completed < rest:
             continue
@@ -674,6 +680,11 @@ USED_SQL = """select coalesce(sum(requests),0)::int from tcg.reference_asking_ru
 # The newest receipt of this job that set a cool-down (a 429). Only receipts that asked count.
 COOL_DOWN_SQL = """select max((report->>'resume_after')::timestamptz) from tcg.reference_asking_runs
  where report->>'job'=$1 and report ? 'resume_after' and started_at>=$2::timestamptz"""
+# Lines holding a football price that is still shown ($1 = now): kept fresh (plan_lines ``priced``).
+PRICED_LINES_SQL = """select distinct o.season,o.line_slug
+ from tcg.football_listing_prices p
+ join tcg.football_listing_observations o on o.provider_card_id=p.provider_card_id
+ where p.expires_at>$1 and o.observed_at>=p.expires_at-interval '4 days'"""
 STATE_SQL = """select season,line_slug,next_offset,last_completed_at,last_total,listings_seen,listings_matched
  from tcg.football_listing_sweep_state"""
 COLUMNS = ("provider_card_id", "checklist_id", "scc_set_id", "manufacturer", "product_line", "subset", "player",
@@ -760,9 +771,22 @@ async def run_once(pool, actor, settings, *, client=None, stage=None, clock=_now
     except Exception as exc:  # noqa: BLE001 - an unreadable allowance means no Browse call (fail closed)
         return {"status": "SKIPPED", "stop_reason": "BROWSE_QUOTA_UNREADABLE", "error_class": type(exc).__name__}
     window_start = window["reset"] - timedelta(seconds=window["seconds"])
-    async with user_connection(pool, actor, "football-listing-sweep-" + str(uuid4())) as connection:
-        used = int(await connection.fetchval(USED_SQL, window_start, JOB) or 0)
-    budget, plan = plan_budget(window, used, share, now)
+    if ebay_shares.enabled():
+        # Fair shares (ebay_shares): football's guaranteed minimum in eBay's window, protected from
+        # the others until the release point, plus a quarter of what is released. Fail closed.
+        try:
+            async with user_connection(pool, actor, "football-listing-sweep-" + str(uuid4())) as connection:
+                usage = await ebay_shares.read_usage(connection, window_start)
+        except Exception:  # noqa: BLE001 - ShareRefused or the database: no call
+            return {"status": "SKIPPED", "stop_reason": "SHARE_COUNTER_UNREADABLE"}
+        budget, plan = ebay_shares.paced_allowance(ebay_shares.FOOTBALL, window, usage, now,
+                                                   pass_max_calls=PASS_MAX_CALLS, pace_seconds=LOOP_SECONDS)
+        plan["shares"] = ebay_shares.summary()
+        plan["reset"] = window["reset"].isoformat()
+    else:
+        async with user_connection(pool, actor, "football-listing-sweep-" + str(uuid4())) as connection:
+            used = int(await connection.fetchval(USED_SQL, window_start, JOB) or 0)
+        budget, plan = plan_budget(window, used, share, now)
     if budget < 1:
         return {"status": plan.get("reason") or "NO_ROOM", **plan}
     if stage is None:
@@ -777,7 +801,16 @@ async def run_once(pool, actor, settings, *, client=None, stage=None, clock=_now
         return {"status": "SKIPPED", "stop_reason": exc.code}
     keys = [(season, slug) for season, known in seasons.items() for slug in known.get("line_slugs") or []
             if (season, slug) not in hidden]
-    order = plan_lines(keys, state, now, keep_fresh=keep_fresh_enabled())
+    keep_fresh = keep_fresh_enabled()
+    priced: set[tuple[str, str]] = set()
+    if keep_fresh:
+        # Order only, never a gate: unreadable means today's order (productive lines kept fresh).
+        try:
+            async with user_connection(pool, actor, "football-listing-sweep-" + str(uuid4())) as connection:
+                priced = {(row["season"], row["line_slug"]) for row in await connection.fetch(PRICED_LINES_SQL, now)}
+        except Exception as exc:  # noqa: BLE001
+            log.warning("FOOTBALL_LISTING_SWEEP_PRICED_LINES_UNREADABLE type=%s", type(exc).__name__)
+    order = plan_lines(keys, state, now, keep_fresh=keep_fresh, priced=priced)
     if not order:
         return {"status": "NOTHING_DUE"}
     # One season's staged lines per pass (a season is at most a few dozen lines).

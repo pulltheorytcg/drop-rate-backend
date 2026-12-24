@@ -141,10 +141,12 @@ def test_indicative_guide_eur_and_usd_are_never_physical_values():
     assert guide["price_gbp_minor"]==1061
     assert guide["physical_valuation_eligible"] is False
     assert guide["sold_comparable"] is False
+    # 24 Dec 2026: a TCGplayer (US dollar) figure is never used, even with a
+    # USD rate and no Cardmarket quote: the screen would show it as Cardmarket.
     no_cm=product(cardmarket=None,tcgplayer={"url":"https://www.tcgplayer.com/product/1/example",
         "prices":[{"sub_type_name":"Foil","market_price":10}]})
-    assert dbs.source_guide(fusion(),no_cm,{"USD":usd},NOW)["finish"]=="Holofoil"
-    assert dbs.source_guide(fusion(),no_cm,{"USD":usd},NOW)["price_gbp_minor"]==750
+    assert dbs.source_guide(fusion(),no_cm,{"USD":usd,"EUR":eur},NOW) is None
+    assert dbs.source_guide(masters(),no_cm|{"card_info":no_cm["card_info"]},{"USD":usd,"EUR":eur},NOW) is None
     malicious=product(cardmarket={"product_url":"https://evil.example/cards/1",
         "prices":[{"variant_type":"normal","trend":12.34}]})
     assert dbs.source_guide(fusion(),malicious,{"EUR":eur},NOW) is None
@@ -938,3 +940,127 @@ async def test_finished_pending_shard_reenters_rotation_without_sticky_resume_cu
         previous_cursor=dbs.exact_cursor("FB01-00","FB01-009"),http_client=client)
     assert client.calls==[("FB01-01",1),("FB01-00",1)]
     assert report["cursor"]=="FB01-00"
+
+
+@pytest.mark.parametrize("cardmarket",[
+    None,
+    {"product_url":"https://www.cardmarket.com/en/DragonBallSuper/Products/Singles/x/y","prices":[]},
+    {"product_url":"https://www.cardmarket.com/en/DragonBallSuper/Products/Singles/x/y",
+     "prices":[{"variant_type":"normal","trend":0}]},
+    {"product_url":"https://www.cardmarket.com/en/DragonBallSuper/Products/Singles/x/y",
+     "prices":[{"variant_type":"normal","trend":1},{"variant_type":"normal","trend":2}]},
+])
+def test_masters_without_one_positive_cardmarket_quote_has_no_guide_whatever_tcgplayer_says(cardmarket):
+    rates={c:FxQuote(c,"GBP",Decimal(".8"),NOW,NOW,"ECB") for c in ("EUR","USD")}
+    source=product(cardmarket=cardmarket,tcgplayer={"url":"https://www.tcgplayer.com/product/9/x",
+        "prices":[{"sub_type_name":"Normal","market_price":27}]})
+    assert dbs.source_guide(masters(),source,rates,NOW) is None
+
+
+def test_masters_cardmarket_quote_is_eur_trend_converted_and_never_physical():
+    eur=FxQuote("EUR","GBP",Decimal(".8369"),NOW,NOW,"ECB")
+    source=product(card_info=product()["card_info"]|{"card_number":"BT1-053","name":"Senzu Bean"},
+        cardmarket={"product_url":"https://www.cardmarket.com/en/DragonBallSuper/Products/Singles/Galactic-Battle/Senzu-Bean",
+                    "prices":[{"variant_type":"normal","trend":0.04}]},
+        tcgplayer={"url":"https://www.tcgplayer.com/product/9/x","prices":[{"sub_type_name":"Normal","market_price":27}]})
+    quote=dbs.source_guide(masters(),source,{"EUR":eur},NOW)
+    assert quote["source"]==dbs.SOURCE_CM and quote["market"]=="CARDMARKET"
+    assert quote["original_currency"]=="EUR" and quote["original_minor"]==4
+    assert quote["source_field"]=="trend" and quote["price_gbp_minor"]==3
+    assert quote["valuation_role"]=="MIXED_LANGUAGE_REFERENCE"
+    assert quote["physical_valuation_eligible"] is False and quote["sold_comparable"] is False
+    assert quote["reference_printing_id"]=="428001:BT1-053.png"
+
+
+@pytest.mark.asyncio
+async def test_run_never_asks_for_a_usd_rate_and_writes_only_cardmarket(monkeypatch):
+    ref=masters(existing_catalogue_value=27,existing_source=dbs.SOURCE_TCG,
+                existing_pricing_updated_at=NOW-timedelta(days=50))
+    writes=install_search_refs(monkeypatch,[ref])
+    tcg_only=product(card_info=product()["card_info"]|{"card_number":"BT1-053","name":"Senzu Bean",
+        "set_name":"Galactic Battle","rarity":"Common"},cardmarket=None,
+        tcgplayer={"url":"https://www.tcgplayer.com/product/9/x","prices":[{"sub_type_name":"Normal","market_price":27}]})
+    asked=[]
+    class FX:
+        async def quote(self,**kwargs):
+            asked.append(kwargs["base_currency"])
+            return FxQuote(kwargs["base_currency"],"GBP",Decimal(".8"),NOW,NOW,"ECB")
+    class Client:
+        async def get(self,url,params,headers):
+            return HttpResponse(body(tcg_only,query=params["q"]))
+    report=await dbs.refresh_pokewallet_dragon_ball(object(),uuid4(),FX(),"pk_live_fixture",
+        dry_run=False,request_limit=3,http_client=Client())
+    assert report["matches"]==1 and report["eligible_quotes"]==0
+    assert writes==[] and "USD" not in asked
+    assert report["quote_markets"]==["CARDMARKET"]
+
+
+@pytest.mark.asyncio
+async def test_expired_tcgplayer_guide_is_replaced_by_a_cardmarket_guide(monkeypatch):
+    ref=masters(existing_catalogue_value=27,existing_source=dbs.SOURCE_TCG,
+                existing_pricing_updated_at=NOW-timedelta(days=50))
+    writes=install_search_refs(monkeypatch,[ref])
+    source=product(card_info=product()["card_info"]|{"card_number":"BT1-053","name":"Senzu Bean",
+        "set_name":"Galactic Battle","rarity":"Common"},
+        cardmarket={"product_url":"https://www.cardmarket.com/en/DragonBallSuper/Products/Singles/Galactic-Battle/Senzu-Bean",
+                    "prices":[{"variant_type":"normal","trend":0.10}]})
+    class Client:
+        async def get(self,url,params,headers):
+            return HttpResponse(body(source,query=params["q"]))
+    report=await dbs.refresh_pokewallet_dragon_ball(object(),uuid4(),SearchFX(),"pk_live_fixture",
+        dry_run=False,request_limit=3,http_client=Client())
+    assert report["writes_attempted"]==1 and len(writes)==1
+    assert writes[0][4][0]["source"]==dbs.SOURCE_CM and writes[0][15]==dbs.SOURCE_CM
+
+
+@pytest.mark.parametrize("fields,expected",[
+    (dict(existing_catalogue_value=27,existing_source=dbs.SOURCE_TCG,
+          existing_pricing_updated_at=NOW-timedelta(days=50)),True),       # expired own guide
+    (dict(existing_catalogue_value=27,existing_source=dbs.SOURCE_CM,
+          existing_pricing_updated_at=NOW-timedelta(hours=13)),True),      # before its expiry
+    (dict(existing_catalogue_value=27,existing_source=dbs.SOURCE_CM,
+          existing_pricing_updated_at=NOW-timedelta(hours=11)),False),     # just written
+    (dict(existing_catalogue_value=0),False),                              # unpriced: not searched
+    (dict(existing_catalogue_value=27,existing_source="CARDMARKET_BULK_SINGLES",
+          existing_pricing_updated_at=NOW-timedelta(days=5)),False),       # another source
+    (dict(existing_catalogue_value=27,existing_source=dbs.SOURCE_CM,has_detail_value=True,
+          existing_pricing_updated_at=NOW-timedelta(days=5)),False),       # current detail price
+    (dict(existing_catalogue_value=27,existing_source=dbs.SOURCE_CM,
+          existing_pricing_updated_at=None),False),                        # no stamp: fail closed
+])
+def test_refresh_only_selects_only_this_feeds_own_guides(fields,expected):
+    ref=masters(**fields)
+    assert dbs.eligible(ref,NOW,refresh_only=True) is expected
+    # Coverage-first cannot widen or narrow refresh-only selection.
+    assert dbs.eligible(ref,NOW,refresh_only=True,coverage_first=True) is expected
+
+
+def test_refresh_only_off_keeps_the_previous_queue_rules():
+    own=masters(existing_catalogue_value=27,existing_source=dbs.SOURCE_CM,
+                existing_pricing_updated_at=NOW-timedelta(hours=13))
+    assert dbs.eligible(own,NOW) is False                      # needs a full day without the switch
+    assert dbs.eligible(masters(),NOW) is True                 # unpriced cards are searched
+    assert dbs.eligible(own|{"existing_pricing_updated_at":NOW-timedelta(days=2)},
+                        NOW,coverage_first=True) is False      # coverage-first never refreshes
+
+
+@pytest.mark.asyncio
+async def test_refresh_only_run_spends_no_request_on_unpriced_cards(monkeypatch):
+    unpriced=masters(card_number="BT1-070",provider_id="428001:BT1-070.png",name="Other")
+    own=masters(existing_catalogue_value=27,existing_source=dbs.SOURCE_TCG,
+                existing_pricing_updated_at=NOW-timedelta(days=50))
+    writes=install_search_refs(monkeypatch,[unpriced,own])
+    source=product(card_info=product()["card_info"]|{"card_number":"BT1-053","name":"Senzu Bean",
+        "set_name":"Galactic Battle","rarity":"Common"},
+        cardmarket={"product_url":"https://www.cardmarket.com/en/DragonBallSuper/Products/Singles/Galactic-Battle/Senzu-Bean",
+                    "prices":[{"variant_type":"normal","trend":0.10}]})
+    queries=[]
+    class Client:
+        async def get(self,url,params,headers):
+            queries.append(params["q"])
+            return HttpResponse(body(source,query=params["q"]))
+    report=await dbs.refresh_pokewallet_dragon_ball(object(),uuid4(),SearchFX(),"pk_live_fixture",
+        dry_run=False,request_limit=8,http_client=Client(),refresh_only=True)
+    assert queries==["BT1-05"] and report["target_prefixes"]==1
+    assert report["refresh_only"] is True and report["writes_attempted"]==1
+    assert writes[0][3]=="428001:BT1-053.png"

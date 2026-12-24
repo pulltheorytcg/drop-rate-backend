@@ -40,6 +40,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Mapping
 from uuid import UUID, uuid4
 
+from decimal import Decimal
+
 from .reference_asking_estimator import TTL, _phrase, _text, aggregate_comparables
 
 log = logging.getLogger(__name__)
@@ -56,7 +58,17 @@ BASIS = "RAW_UK_EBAY_ASKING_DELIVERED"
 SOURCE = "DROP_RATE_FOOTBALL_UK_ASKING_V1"      # market_value_source on browse rows (founder audit)
 PRICE_KIND = "FOOTBALL_LISTING_PRICE"
 USE = "DISPLAY_ONLY_NOT_A_MARKET_PRICE"
-MIN_SELLERS = 3
+MIN_SELLERS = 3                                   # the default and today's rule
+# Owner decision (24 Dec 2026): "Let's change that rule then to have pricing for football".
+# TCG_FOOTBALL_MIN_SELLERS: 3 (default, the rule until now) or 2. Anything else, or unreadable, is 3.
+MIN_SELLERS_SETTING = "TCG_FOOTBALL_MIN_SELLERS"
+ALLOWED_MIN_SELLERS = (2, 3)
+# Two sellers (docs/FOOTBALL_TWO_SELLERS_NARUTO_20261224.md): the figure is the LOWER of the two
+# delivered asks, and only when the two agree: the higher is at most 25% above the lower, or at
+# most GBP 1.00 above it (postage noise on a cheap card). Tighter than the 3+ rule (50% / GBP 3).
+TWO_SELLER_MAX_RATIO = Decimal("1.25")
+TWO_SELLER_ABS_FLOOR_MINOR = 100
+METHOD_VERSION_TWO = "FOOTBALL_EBAY_UK_ASK_2S_V1"
 WINDOW = TTL                                      # the card asking life: three days
 ACCEPTED_CONDITIONS = frozenset({"ungraded", "new"})
 # The card rule's words for a copy below Near Mint (``_condition_matches``), plus crease words.
@@ -71,6 +83,27 @@ LOOP_FIRST_DELAY_SECONDS = 1200
 LOOP_SECONDS = 3600
 EVIDENCE_ITEMS = 40
 _LOCAL = asyncio.Lock()
+
+
+def min_sellers() -> int:
+    """The football minimum-seller count in force: 2 or 3 (default 3; anything else is 3)."""
+    raw = os.getenv(MIN_SELLERS_SETTING, "").strip()
+    return int(raw) if raw in {"2", "3"} else MIN_SELLERS
+
+
+def two_seller_figure(comparables: list[Mapping[str, Any]]) -> tuple[dict | None, str | None]:
+    """Two independent sellers' delivered asks -> ``({price, low, high, ratio}, None)`` or ``(None, reason)``.
+
+    The figure is the lower ask (an honest "you can buy it at this"; a median of two would be an
+    average that one high ask drags up). Refused when the asks disagree (``TWO_SELLER_SPREAD``)."""
+    prices = sorted(int(row["delivered_gbp_minor"]) for row in comparables)
+    if len(prices) != 2 or prices[0] <= 0 or len({row["seller_hash"] for row in comparables}) != 2:
+        return None, "INSUFFICIENT_COMPARABLES"
+    low, high = prices
+    ratio = Decimal(high) / Decimal(low)
+    if ratio > TWO_SELLER_MAX_RATIO and high - low > TWO_SELLER_ABS_FLOOR_MINOR:
+        return None, "TWO_SELLER_SPREAD"
+    return {"price": low, "low": low, "high": high, "ratio": float(ratio)}, None
 
 
 def compute_enabled() -> bool:
@@ -135,8 +168,14 @@ def printing_key(row: Mapping[str, Any]) -> tuple[str, str, int]:
     return row["provider_card_id"], row.get("parallel") or "", row.get("print_run") or 0
 
 
-def price_printings(observations: Iterable[Mapping[str, Any]], *, now: datetime) -> tuple[list[dict], dict]:
-    """``(rows to store, report)``. Pure: the same observations and clock give the same rows."""
+def price_printings(observations: Iterable[Mapping[str, Any]], *, now: datetime,
+                    minimum: int = MIN_SELLERS) -> tuple[list[dict], dict]:
+    """``(rows to store, report)``. Pure: the same observations and clock give the same rows.
+
+    ``minimum`` 3 is the rule until 24 Dec 2026 exactly; 2 adds the two-seller figure
+    (``two_seller_figure``) where the card rule finds exactly two sellers left."""
+    if minimum not in ALLOWED_MIN_SELLERS:
+        raise ValueError("minimum sellers must be 2 or 3")
     rejected: Counter[str] = Counter()
     groups: dict[tuple, dict[str, dict]] = defaultdict(dict)
     for row in observations:
@@ -172,28 +211,40 @@ def price_printings(observations: Iterable[Mapping[str, Any]], *, now: datetime)
         newest = max(row["observed_at"] for row in groups[key].values())
         result = aggregate_comparables({}, by_id, Counter(), newest)
         status = result.get("status") or "READY"
+        two = None
+        if status == "INSUFFICIENT_COMPARABLES" and minimum == 2 and len(result.get("comparables") or ()) == 2:
+            two, reason = two_seller_figure(result["comparables"])
+            status = "READY" if two else reason
         if status != "READY":
             outcomes[status] += 1
             continue
         kept = result["comparables"]
         seen = [groups[key][row["item_id"]]["observed_at"] for row in kept]
         expires = min(seen) + WINDOW
-        if expires <= now or len(kept) < MIN_SELLERS:
+        if expires <= now or len(kept) < minimum:
             outcomes["STALE_EVIDENCE"] += 1
             continue
         delivered = sorted(row["delivered_gbp_minor"] for row in kept)
         checklist = int(card.split(":", 1)[1])
+        if two:
+            price, low, high, confidence = two["price"], two["low"], two["high"], "LOW"
+            rule, method, dispersion = "football_prices.two_seller_figure", METHOD_VERSION_TWO, two["ratio"]
+            outcomes["READY_TWO_SELLERS"] += 1
+        else:
+            price, low, high = result["price_gbp_minor"], result["estimate_low_minor"], result["estimate_high_minor"]
+            confidence, rule, method = result["confidence"], "reference_asking_estimator.aggregate_comparables", METHOD_VERSION
+            dispersion = result.get("dispersion_ratio")
         stored.append({
             "provider_card_id": card, "checklist_id": checklist, "reference_key": reference_key(card),
             "parallel": parallel or None, "print_run": run or None,
-            "price_gbp_minor": result["price_gbp_minor"], "low_minor": result["estimate_low_minor"],
-            "high_minor": result["estimate_high_minor"], "observed_low_minor": delivered[0],
+            "price_gbp_minor": price, "low_minor": low,
+            "high_minor": high, "observed_low_minor": delivered[0],
             "observed_high_minor": delivered[-1], "seller_count": len(kept),
             "sellers_before_outliers": max(result["matched_seller_count_before_outliers"], len(kept)),
-            "confidence": result["confidence"], "basis": BASIS, "method_version": METHOD_VERSION,
+            "confidence": confidence, "basis": BASIS, "method_version": method,
             "evidence_from": min(seen).isoformat(), "evidence_to": max(seen).isoformat(),
-            "evidence": {"rule": "reference_asking_estimator.aggregate_comparables",
-                         "window_days": WINDOW.days, "dispersion_ratio": result.get("dispersion_ratio"),
+            "evidence": {"rule": rule, "minimum_sellers": minimum,
+                         "window_days": WINDOW.days, "dispersion_ratio": dispersion,
                          "rejections": result.get("rejection_counts") or {},
                          "items": [{"item_id": row["item_id"], "delivered_minor": row["delivered_gbp_minor"]}
                                    for row in kept[:EVIDENCE_ITEMS]]},
@@ -203,6 +254,8 @@ def price_printings(observations: Iterable[Mapping[str, Any]], *, now: datetime)
               "printings_seen": len(groups), "printings_priced": len(stored),
               "cards_priced": len({row["provider_card_id"] for row in stored}),
               "row_printings_priced": sum(1 for row in stored if row["parallel"] is None),
+              "minimum_sellers": minimum,
+              "two_seller_printings": sum(1 for row in stored if row["seller_count"] == 2),
               "outcomes": dict(sorted(outcomes.items()))}
     return stored, report
 
@@ -267,6 +320,10 @@ OBSERVATIONS_SQL = """select provider_card_id,checklist_id,parallel,print_run,gr
  from tcg.football_listing_observations
  where observed_at>$1 and observed_at<=$2 and grade_company is null
  order by provider_card_id,observed_at,item_id limit $3"""
+# Two-seller rows need migration 20261224180000_football_two_sellers.sql (seller_count>=2). Until
+# it is applied a run with TCG_FOOTBALL_MIN_SELLERS=2 prices with three (reported), so no write fails.
+TWO_SELLER_READY_SQL = """select exists(select 1 from pg_catalog.pg_constraint
+ where conrelid=to_regclass('tcg.football_listing_prices') and conname='football_listing_prices_seller_count_min2')"""
 OPEN_SQL = "select tcg.open_football_price_run($1,$2)"
 RECORD_SQL = "select tcg.record_football_listing_prices($1,$2::jsonb)"
 FINISH_SQL = "select tcg.finish_football_price_run($1,$2,$3::jsonb)"
@@ -302,6 +359,9 @@ async def _run(pool, actor: UUID, *, now: datetime, batch: int) -> dict:
         if not await connection.fetchval(READY_SQL):
             log.error("FOOTBALL_PRICES_MIGRATION_MISSING")
             return {"status": "MIGRATION_MISSING"}
+        minimum, wanted = min_sellers(), min_sellers()
+        if minimum == 2 and not await connection.fetchval(TWO_SELLER_READY_SQL):
+            minimum = MIN_SELLERS
         try:
             await connection.fetchval(OPEN_SQL, run_id, now)
         except asyncpg.PostgresError as exc:
@@ -309,7 +369,10 @@ async def _run(pool, actor: UUID, *, now: datetime, batch: int) -> dict:
                 return {"status": "BUSY"}
             raise
     report: dict[str, Any] = {"job": "FOOTBALL_PRICES_V1", "method_version": METHOD_VERSION,
-                              "window_days": WINDOW.days, "computed_at": now.isoformat()}
+                              "window_days": WINDOW.days, "computed_at": now.isoformat(),
+                              "minimum_sellers_setting": wanted}
+    if minimum != wanted:
+        report["two_seller_migration_missing"] = True
     status, written = "COMPLETE", 0
     try:
         async with user_connection(pool, actor, f"football-prices-read:{run_id}") as connection:
@@ -321,7 +384,7 @@ async def _run(pool, actor: UUID, *, now: datetime, batch: int) -> dict:
         absorbed, hidden = await _read_time_rules(pool, actor)
         if absorbed or hidden:
             rows, report["read_time_mapping"] = remap_observations(rows, absorbed=absorbed, hidden=hidden)
-        stored, summary = price_printings(rows, now=now)
+        stored, summary = price_printings(rows, now=now, minimum=minimum)
         report.update(summary)
         for start in range(0, len(stored), batch):
             chunk = stored[start:start + batch]
@@ -369,20 +432,39 @@ async def run_loop(pool, actor) -> None:
 
 # --- display --------------------------------------------------------------------------------------
 
-# Shown only while current; the row is the card's own printing (parallel_key '').
-SHOWN_RULE = "expires_at>now() and seller_count>=3"
-ROWS_SQL = """select reference_key,provider_card_id,print_run,price_gbp_minor,seller_count,observed_low_minor,
+# Shown only while current and backed by at least the minimum-seller count IN FORCE NOW (so turning
+# TCG_FOOTBALL_MIN_SELLERS back to 3 hides every two-seller row at once); the row is the card's own
+# printing (parallel_key ''). The constants are the default (3) rule; the code reads the functions.
+def shown_rule(minimum: int | None = None) -> str:
+    minimum = min_sellers() if minimum is None else minimum
+    if minimum not in ALLOWED_MIN_SELLERS:
+        raise ValueError("minimum sellers must be 2 or 3")
+    return f"expires_at>now() and seller_count>={int(minimum)}"
+
+
+def rows_sql(minimum: int | None = None) -> str:
+    return """select reference_key,provider_card_id,print_run,price_gbp_minor,seller_count,observed_low_minor,
  observed_high_minor,computed_at,expires_at,evidence_to
  from tcg.football_listing_prices
- where reference_key=any($1::text[]) and parallel_key='' and grade_key='RAW' and """ + SHOWN_RULE
-HELD_SQL = """select l.catalogue_id,f.parallel,f.print_run,f.price_gbp_minor,f.seller_count,f.observed_low_minor,
+ where reference_key=any($1::text[]) and parallel_key='' and grade_key='RAW' and """ + shown_rule(minimum)
+
+
+def held_sql(minimum: int | None = None) -> str:
+    minimum = min_sellers() if minimum is None else minimum
+    shown_rule(minimum)  # validates
+    return """select l.catalogue_id,f.parallel,f.print_run,f.price_gbp_minor,f.seller_count,f.observed_low_minor,
  f.observed_high_minor,f.computed_at,f.expires_at,f.evidence_to,
  pp.attributes->'sports_card'->>'parallel' as row_parallel,pp.attributes->'sports_card'->>'print_run' as row_print_run
  from tcg_private.r2_first_catalogue_links l
  join tcg.football_listing_prices f on f.provider_card_id=l.provider_id and f.grade_key='RAW'
  left join tcg.catalogue_product_profiles pp on pp.catalogue_id=l.catalogue_id
  where l.catalogue_id=any($1::uuid[]) and l.provider='sportscardchecklist' and l.system_code='SPORTS_CARDS'
-   and f.expires_at>$2 and f.seller_count>=3"""
+   and f.expires_at>$2 and f.seller_count>=""" + str(int(minimum))
+
+
+SHOWN_RULE = shown_rule(MIN_SELLERS)
+ROWS_SQL = rows_sql(MIN_SELLERS)
+HELD_SQL = held_sql(MIN_SELLERS)
 _READY: dict[str, bool] = {}
 
 
@@ -393,7 +475,7 @@ def _stamp(value: Any) -> Any:
 def payload(row: Mapping[str, Any]) -> dict | None:
     """The display-only object; anything malformed is not shown."""
     amount, sellers = row.get("price_gbp_minor"), row.get("seller_count")
-    if type(amount) is not int or amount <= 0 or type(sellers) is not int or sellers < MIN_SELLERS:
+    if type(amount) is not int or amount <= 0 or type(sellers) is not int or sellers < min_sellers():
         return None
     return {"price_kind": PRICE_KIND, "use": USE, "is_estimate": False, "currency": "GBP",
             "estimate_minor": amount, "seller_count": sellers,
@@ -449,7 +531,7 @@ async def attach_prices(connection, items: list) -> list:
             wanted.setdefault(item["key"], []).append(item)
     if not wanted:
         return items
-    rows = await _fetch(connection, ROWS_SQL, sorted(wanted))
+    rows = await _fetch(connection, rows_sql(), sorted(wanted))
     for row in rows or ():
         shown = payload(row)
         for item in wanted.get(row["reference_key"], ()):
@@ -514,7 +596,7 @@ async def add_to_held_items(connection, items: list, *, now: datetime | None = N
         ids = [UUID(key) for key in picks]
     except ValueError:
         return items
-    rows = await _fetch(connection, HELD_SQL, ids, now or _now())
+    rows = await _fetch(connection, held_sql(), ids, now or _now())
     matches: dict[str, list] = defaultdict(list)
     for row in rows or ():
         if _same_parallel(row["parallel"], row["row_parallel"]) and row["print_run"] == _held_print_run(row["row_print_run"]):
@@ -532,14 +614,14 @@ async def add_to_held_items(connection, items: list, *, now: datetime | None = N
 def keyed_join() -> str:
     """Extra join for one keyed value page: the football figure of a key, when the display is on."""
     return ("\nleft join tcg.football_listing_prices f on f.reference_key=k.key and f.parallel_key=''"
-            " and f.grade_key='RAW' and f." + SHOWN_RULE.replace(" and ", " and f."))
+            " and f.grade_key='RAW' and f." + shown_rule().replace(" and ", " and f."))
 
 
 def walk_union(direction: str, after: str) -> str:
     return ("\nunion all\nselect * from (select reference_key,'SPORTS_CARDS'::text as system_code,"
             "price_gbp_minor as market_value_minor from tcg.football_listing_prices\n"
             "  where 'SPORTS_CARDS'=any($1::text[]) and parallel_key='' and grade_key='RAW' and "
-            + SHOWN_RULE + after.replace("market_value_minor", "price_gbp_minor")
+            + shown_rule() + after.replace("market_value_minor", "price_gbp_minor")
             + f"\n  order by price_gbp_minor {direction},reference_key {direction} limit $3) fp")
 
 
@@ -552,15 +634,42 @@ from fastapi import APIRouter, Depends, Request  # noqa: E402
 from .auth import AuthenticatedUser, require_user  # noqa: E402
 
 router = APIRouter(prefix="/api/v1/founder/football-prices", tags=["football-prices"])
-STATUS_SQL = """select
- (select count(*) from tcg.football_listing_prices where expires_at>now())::int as shown_printings,
- (select count(*) from tcg.football_listing_prices where expires_at>now() and parallel_key='')::int as shown_rows,
- (select count(distinct provider_card_id) from tcg.football_listing_prices where expires_at>now())::int as shown_cards,
+def status_sql(minimum: int | None = None) -> str:
+    rule = shown_rule(minimum)
+    return f"""select
+ (select count(*) from tcg.football_listing_prices where {rule})::int as shown_printings,
+ (select count(*) from tcg.football_listing_prices where {rule} and parallel_key='')::int as shown_rows,
+ (select count(distinct provider_card_id) from tcg.football_listing_prices where {rule})::int as shown_cards,
+ (select count(*) from tcg.football_listing_prices where {rule} and seller_count=2)::int as shown_two_seller_printings,
  (select to_jsonb(r) from (select id,status,started_at,finished_at,report from tcg.football_price_runs
    order by started_at desc limit 1) r) as last_run"""
-SAMPLE_SQL = """select provider_card_id,parallel,print_run,price_gbp_minor,seller_count,observed_low_minor,
- observed_high_minor,basis,computed_at,expires_at from tcg.football_listing_prices
- where expires_at>now() order by price_gbp_minor desc limit 20"""
+
+
+def sample_sql(minimum: int | None = None) -> str:
+    return """select provider_card_id,parallel,print_run,price_gbp_minor,seller_count,observed_low_minor,
+ observed_high_minor,basis,method_version,computed_at,expires_at from tcg.football_listing_prices
+ where """ + shown_rule(minimum) + " order by price_gbp_minor desc limit 20"
+
+
+def basis_text(minimum: int | None = None) -> str:
+    """Founder-screen basis: says how many sellers back a figure. Collector screens print the bare figure."""
+    minimum = min_sellers() if minimum is None else minimum
+    if minimum == 2:
+        return ("UK eBay asking prices, raw, delivered; not sold prices. 3+ independent sellers: the card "
+                "asking rule (median). Exactly 2 sellers: the lower of the two asks, only when the higher "
+                "is within 25% or GBP 1.00 of it")
+    return "UK eBay asking prices, raw, 3+ independent sellers, delivered; not sold prices"
+
+
+def seller_basis(seller_count: Any) -> str:
+    """One printing's founder label: '2 sellers · lower ask' or 'N sellers · median'."""
+    if seller_count == 2:
+        return "UK eBay asking · 2 sellers · lower ask"
+    return f"UK eBay asking · {seller_count} sellers · median"
+
+
+STATUS_SQL = status_sql(MIN_SELLERS)
+SAMPLE_SQL = sample_sql(MIN_SELLERS)
 
 
 @router.get("/status")
@@ -575,10 +684,12 @@ async def status(request: Request, user: Annotated[AuthenticatedUser, Depends(re
         if not await connection.fetchval(READY_SQL):
             return {"migration_applied": False, "compute_enabled": compute_enabled(),
                     "display_enabled": display_enabled()}
-        summary = dict(await connection.fetchrow(STATUS_SQL))
-        sample = [dict(row) for row in await connection.fetch(SAMPLE_SQL)]
+        minimum = min_sellers()
+        summary = dict(await connection.fetchrow(status_sql(minimum)))
+        sample = [{**dict(row), "seller_basis": seller_basis(row["seller_count"])}
+                  for row in await connection.fetch(sample_sql(minimum))]
     last = summary.get("last_run")
     return {"migration_applied": True, "compute_enabled": compute_enabled(), "display_enabled": display_enabled(),
-            "basis": "UK eBay asking prices, raw, 3+ independent sellers, delivered; not sold prices",
+            "minimum_sellers": minimum, "basis": basis_text(minimum),
             **{k: v for k, v in summary.items() if k != "last_run"},
             "last_run": json.loads(last) if isinstance(last, str) else last, "dearest": sample}

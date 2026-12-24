@@ -215,6 +215,9 @@ class Settings:
     # Master switch (owner decision 4 Dec 2026: prices come from eBay then
     # Cardmarket only). Off: no PokeWallet request and no receipt, key or not.
     pokewallet_enabled: bool = False
+    # One Piece PokeWallet job (POKEWALLET_PRICES). Off by default, so turning the
+    # master switch on brings back only the jobs whose own switch is on.
+    pokewallet_one_piece_enabled: bool = False
     pokewallet_pricing_apply_enabled: bool = False
     pokewallet_one_piece_artwork_matching_enabled: bool = False
     pokewallet_pricing_coverage_first_enabled: bool = False
@@ -222,6 +225,8 @@ class Settings:
     pokewallet_dragon_ball_enabled: bool = False
     pokewallet_dragon_ball_apply_enabled: bool = False
     pokewallet_dragon_ball_request_limit: int = 35
+    # Refresh only the Dragon Ball feed's own guides (no searches for unpriced cards).
+    pokewallet_dragon_ball_refresh_only_enabled: bool = False
     pokewallet_pokemon_enabled: bool = False
     pokewallet_pokemon_apply_enabled: bool = False
     shopify_auto_sync_enabled: bool = False
@@ -588,6 +593,7 @@ class Settings:
             tcgcsv_free_enabled=_boolean("TCG_TCGCSV_FREE_ENABLED", False),
             pokewallet_api_key=_optional("TCG_POKEWALLET_API_KEY"),
             pokewallet_enabled=_boolean("TCG_POKEWALLET_ENABLED", False),
+            pokewallet_one_piece_enabled=_boolean("TCG_POKEWALLET_ONE_PIECE_ENABLED", False),
             pokewallet_pricing_apply_enabled=_boolean("TCG_POKEWALLET_PRICING_APPLY_ENABLED", False),
             pokewallet_one_piece_artwork_matching_enabled=_boolean(
                 "TCG_POKEWALLET_ONE_PIECE_ARTWORK_MATCH_ENABLED", False),
@@ -598,6 +604,8 @@ class Settings:
             ),
             pokewallet_dragon_ball_enabled=_boolean("TCG_POKEWALLET_DBS_ENABLED", False),
             pokewallet_dragon_ball_apply_enabled=_boolean("TCG_POKEWALLET_DBS_APPLY_ENABLED", False),
+            pokewallet_dragon_ball_refresh_only_enabled=_boolean(
+                "TCG_POKEWALLET_DBS_REFRESH_ONLY_ENABLED", False),
             pokewallet_dragon_ball_request_limit=_bounded_int(
                 "TCG_POKEWALLET_DBS_REQUEST_LIMIT", 35, minimum=1, maximum=35
             ),

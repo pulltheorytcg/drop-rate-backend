@@ -487,7 +487,8 @@ def quota_windows(payload, *, now):
 def allow_quota_request(windows, used, now):
     if not windows or any(datetime.fromisoformat(w["reset"]) <= now for w in windows):
         raise BackfillStop("QUOTA_WINDOW_EXPIRED")
-    if any(w["remaining"] - used - 1 < HEADROOM for w in windows):
+    # ``headroom`` is set on a window only while fair shares are on (``shared_headroom``).
+    if any(w["remaining"] - used - 1 < w.get("headroom", HEADROOM) for w in windows):
         raise BackfillStop("BROWSE_QUOTA_HEADROOM")
 
 
@@ -524,12 +525,39 @@ def conservative_quota_windows(windows, budget):
     return current
 
 
+async def shared_headroom(store, windows, now):
+    """Fair shares on (``ebay_shares``): each window's headroom is what the cards may not spend, so
+    the other consumers' unspent minimums stay theirs until eBay's window releases them. The cards'
+    own minimum is the rest of eBay's limit. A counter that cannot be read stops the run."""
+    from . import ebay_shares
+    reader = getattr(store, "share_usage", None)
+    if reader is None:
+        raise BackfillStop("SHARE_COUNTER_UNREADABLE")
+    shares = []
+    for window in windows:
+        view = {"limit": window["limit"], "remaining": window["remaining"],
+                "reset": datetime.fromisoformat(window["reset"]), "seconds": window["time_window_seconds"]}
+        try:
+            used = await reader(ebay_shares.window_start(view))
+        except Exception as exc:  # noqa: BLE001 - ShareRefused or the database
+            raise BackfillStop("SHARE_COUNTER_UNREADABLE") from exc
+        allowed, detail = ebay_shares.allowance(ebay_shares.CARDS, view, used, now)
+        window["headroom"] = max(0, window["remaining"] - allowed)
+        shares.append(detail)
+    return shares
+
+
 async def refreshed_quota(store, client, *, quota_reader, clock):
+    from . import ebay_shares
     payload = await quota_reader(client)
     windows = quota_windows(payload, now=clock())
     budget = await store.quota_budget(windows)
-    return {"resource": "buy.browse", "headroom": HEADROOM,
-            "windows": conservative_quota_windows(windows, budget),
+    windows = conservative_quota_windows(windows, budget)
+    extra = {}
+    if ebay_shares.enabled():
+        extra = {"shares": {**ebay_shares.summary(), "windows": await shared_headroom(store, windows, clock())}}
+    return {"resource": "buy.browse", "headroom": HEADROOM, **extra,
+            "windows": windows,
             "global_requests_at_refresh": budget["total_requests"],
             # Read from the same analytics answer; recorded so the true bulk allowance is known.
             "bulk": bulk_quota(payload)}
@@ -792,6 +820,12 @@ class SqlBackfillStore:
         if isinstance(receipts, str):
             receipts = json.loads(receipts)
         return {"total_requests": int(row["total_requests"]), "receipts": receipts}
+
+    async def share_usage(self, start):
+        """Calls by consumer since ``start`` (eBay's window), for fair shares (``ebay_shares``)."""
+        from . import ebay_shares
+        async with self.transaction(readonly=True):
+            return await ebay_shares.read_usage(self.connection, start)
 
     async def open_run(self, run_id, resume_run, *, apply, scope, digest, limit):
         async with self.transaction():
