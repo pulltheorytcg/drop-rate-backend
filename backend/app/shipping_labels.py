@@ -961,6 +961,27 @@ ALERT_TEXT = {
 }
 
 
+async def _record_sent_in_shopify(pool: Any, request_id: str, order_item_id: UUID) -> bool:
+    """Record "posted" now for a card Shopify already shows as sent. Best effort; never raises.
+
+    The same read-only check the 15-minute posting job runs, for this one card,
+    as the system account. True only when a posting row was written just now.
+    Never buys, never changes Shopify.
+    """
+
+    actor = get_settings().catalogue_maintenance_actor_user_id
+    if not actor:
+        return False
+    try:
+        from .order_posting import detect_posted_from_shopify
+        found = await detect_posted_from_shopify(pool, UUID(str(actor)), f"{request_id}:label-sent",
+                                                 limit=1, only_item=order_item_id)
+        return found["posted"] == 1
+    except Exception as exc:  # noqa: BLE001 - the plain refusal still stands
+        log.warning("SHIPPING_LABEL_SENT_CHECK_FAILED type=%s", type(exc).__name__)
+        return False
+
+
 async def alert_founder(pool: Any, acting_user_id: UUID, acting_is_admin: bool, request_id: str, *, code: str,
                         order_reference: str, label_id: UUID | None, detail_code: str = "") -> None:
     """Raise a founder alert. Best effort; never raises; never includes buyer details."""
@@ -1214,6 +1235,10 @@ async def get_label(pool: Any, user_id: UUID, request_id: str, order_item_id: UU
                 raise LabelRefused("SHARED_PARCEL")
             return {"label": label_view(dict(other))}
     except LabelRefused as exc:
+        if exc.code == "ORDER_CHANGED_IN_SHOPIFY" and await _record_sent_in_shopify(pool, request_id, order_item_id):
+            # Shopify already has this card's parcel as sent (a label bought in Shopify admin):
+            # it is now recorded as posted, so say so instead of "do not post it".
+            return await label_status(pool, user_id, request_id, order_item_id, client=client)
         if exc.code == "SERVICE_NOT_SET_UP" and order_reference:
             # The seller cannot fix this; tell the founder rather than buy something else.
             await alert_founder(pool, user_id, False, request_id, code="LABEL_REFUSED",

@@ -1,3 +1,12 @@
+## 24 December 2026 — Postage labels: a card Shopify already shows as sent is picked up when the seller taps it
+
+- **Owner request (24 Dec):** the app should know when a label has been bought in Shopify or eBay so sellers can print and finish the order in the app.
+- **Already in place:** every 15 minutes the app reads Shopify and eBay and records posted + tracking for the exact order line (`order_posting.detect_posted_from_shopify`, `ebay_posting_detect`); a label bought in Shopify admin prints from the app (PR #1704).
+- **New:** when a seller taps Get label on a card Shopify already shows as sent, the same read-only check runs for that one card straight away, records it as posted and shows Print label, instead of "do not post it until Drop Rate has checked" for up to 15 minutes. Nothing is bought; Shopify is not changed.
+- **Not possible (eBay):** the label file for a label bought in eBay Seller Hub cannot be fetched. eBay's label API (Logistics) is limited release and only returns labels created through it. eBay labels still reach a seller by the founder upload built 2 Dec (`order_labels.py`).
+- **Production settings (24 Dec, owner approved):** `TCG_SHOPIFY_LABEL_DOCUMENT_HOSTS` set to Shopify's label file host; daily limits 25 labels / £125.
+- **Files:** `backend/app/shipping_labels.py`, `backend/app/order_posting.py`, `tests/test_label_sent_in_shopify_now.py`.
+
 ## 24 December 2026 — Postage labels: Print label for a label bought in Shopify admin
 
 - **Owner request (24 Dec):** the label for order #1006 was bought in Shopify admin; it should still print from the app.
