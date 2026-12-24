@@ -1,3 +1,14 @@
+## 24 December 2026 — Comics: Marvel and DC only in the catalogue (switch off until released)
+
+- **Owner (24 Dec):** "with comics, lets only keep Marvel and DC comics, remove all the other excessive comics". Hidden, never deleted; no migration, no row changed.
+- **Already in place:** the 4 Dec hide (migration `20261204210000`, profile status `HIDDEN_OUT_OF_SCOPE`) had hidden 547 of the 548 `OTHER_COMICS` from browse. It kept Image and Dark Horse single issues, anything a seller held and anything added later, and it never covered the seller import search or `/api/v1/catalogue/search`.
+- **Built:** `backend/app/comic_scope.py`, switch `TCG_COMICS_MARVEL_DC_ONLY_ENABLED` (default off). On: every `OTHER_COMICS` (and legacy `COMICS`) product is left out of browse, search, set tiles, counts and both plain searches; the Indie and Other tiles are not offered; a direct request for those groups answers an empty page. Off: every query as before (tested).
+- **Still visible:** a hidden comic the signed-in owner has in stock, to that owner only; founders in `/api/v1/catalogue/search`. Inventory, orders, listings, settlement, Shopify and manga are not touched.
+- **Look-ups:** `book_asking.plan` no longer queues hidden comics for eBay calls. Stored prices are kept.
+- **Production effect (read only, 24 Dec):** browse hides 1 more product, "DEADPOOL BATMAN #1", a seller's DRAFT item filed as `OTHER_COMICS` with publisher "Marvel; DC". The two plain searches stop returning all 548.
+- **Unchanged, owner decision needed:** an exact barcode scan still identifies a hidden comic as itself and the seller can add it as private stock; refiling Deadpool/Batman as Marvel or DC is a data correction needing approval.
+- **Tests:** `tests/test_comic_scope.py` (26), `tests/comic_scope_postgres.py` (paging, counts, set tiles, two owners, both searches), UI category script. Full pytest and `tests/ui` passed.
+
 ## 24 December 2026 — Postage labels: first live try, posting address in Sell and Profile, clearer order card
 
 - **First live try (24 Dec, order #1006):** switched on in production (`TCG_SHOPIFY_LABELS_ENABLED`, `TCG_SHOPIFY_LABEL_BUYER_SERVICE_ENABLED`, daily cap 1). Shopify refused with `TERMS_OF_SERVICE_NOT_ACCEPTED`; nothing was bought. The owner then bought that label in Shopify admin (Royal Mail Tracked 48, £2.95 as reported by the owner). **Not yet proven:** a label bought through the app. The next Shopify order is the test.
