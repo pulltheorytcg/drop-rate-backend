@@ -9,6 +9,7 @@ import argparse
 import asyncio
 import os
 from contextlib import asynccontextmanager
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from urllib.parse import urlsplit
@@ -17,6 +18,7 @@ from uuid import UUID
 import asyncpg
 
 from app import catalogue_browser as browser, catalogue_r2_live as live, comic_scope, inventory_intake
+from app.catalogue_r2_navigation import owned_navigation
 from app.db import _init_connection
 from app.import_catalogue_search import CATALOGUE_SEARCH_SQL, MARVEL_DC_SEARCH_SQL
 from catalogue_r2_cache_postgres import ACTOR_A, ACTOR_B, OWNER_A, OWNER_B, PGliteConnection, authorized, seed
@@ -27,6 +29,17 @@ OTHERS = [i for i, system in BOOKS.items() if system == "OTHER_COMICS"]
 HELD, SOLD = OTHERS[1], OTHERS[2]      # owner A has HELD in stock and sold SOLD
 ROUTES = {"SQL": {}, "SNAPSHOT": {}, "INDEX": {
     "TCG_R2_LIVE_CATALOGUE_NAVIGATION_ENABLED": "true", "TCG_R2_LIVE_CATALOGUE_EXTENDED_BROWSE_ENABLED": "true"}}
+
+
+def as_uuid(value):
+    """asyncpg returns UUID objects; the PGlite JSON transport returns the same ids as text."""
+    return None if value is None else UUID(str(value))
+
+
+async def typed_owned_navigation(connection, owner_id):
+    """The real owner read, with sum(bigint) as asyncpg gives it (Decimal; PGlite sends text)."""
+    return {key: (quantity, None if value is None else Decimal(str(value)), unknown)
+            for key, (quantity, value, unknown) in (await owned_navigation(connection, owner_id)).items()}
 
 
 def expected(owner, wanted=lambda system: True):
@@ -67,13 +80,15 @@ async def checks(db):
                                                   **({"exact_keys": True} if exact_keys else {}))]
 
     def books(found):
-        return [r["catalogue_id"] for r in found if r["catalogue_id"] in BOOKS]
+        ids = [as_uuid(r["catalogue_id"]) for r in found]
+        return [i for i in ids if i in BOOKS]
 
     done, served = 0, {route: [] for route in ROUTES}
     for actor, owner in ((ACTOR_A, OWNER_A), (ACTOR_B, OWNER_B)):
         for route, flags in ROUTES.items():
             async with authorized(db, actor):
                 with patch.dict(os.environ, flags), patch("app.catalogue_r2_market.read", AsyncMock(return_value=None)), \
+                        patch.object(live, "owned_navigation", typed_owned_navigation), \
                         patch.object(live.log, "info", side_effect=lambda text, *_: served[route].append(text.split()[0])), \
                         patch.object(live.log, "warning", side_effect=lambda text, *_: served[route].append(text.split()[0])):
                     os.environ.pop(comic_scope.FLAG, None)
@@ -124,7 +139,7 @@ async def checks(db):
                     del os.environ[comic_scope.FLAG]
         async with authorized(db, actor):
             tokens = ["scope", "book"]
-            shown = {r["id"] for r in await db.fetch(MARVEL_DC_SEARCH_SQL.replace("limit 16", "limit 80"), "scope book", "", tokens, owner)}
+            shown = {as_uuid(r["id"]) for r in await db.fetch(MARVEL_DC_SEARCH_SQL.replace("limit 16", "limit 80"), "scope book", "", tokens, owner)}
             assert shown == expected(owner)
             assert len(await db.fetch(CATALOGUE_SEARCH_SQL.replace("limit 16", "limit 80"), "scope book", "", tokens)) == len(BOOKS)
             # The other catalogue search (/api/v1/catalogue/search), as a seller and as a founder.
@@ -139,7 +154,7 @@ async def checks(db):
                         patch.object(inventory_intake, "current_access_context",
                                      AsyncMock(return_value={"owner_id": owner, "access_role": role})):
                     found = await inventory_intake.search_catalogue(request, SimpleNamespace(user_id=actor), q="Scope book", limit=50)
-                assert {UUID(str(r["id"])) for r in found["items"]} == wanted, role
+                assert {as_uuid(r["id"]) for r in found["items"]} == wanted, role
     # Each route really answered; the snapshot and the directory never fell back to SQL.
     assert "CATALOGUE_R2_LIVE_HIT" in served["SNAPSHOT"] and "CATALOGUE_R2_INDEXED_BROWSE_HIT" in served["INDEX"]
     for route in ROUTES:
