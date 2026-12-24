@@ -1,3 +1,18 @@
+## 24 December 2026 — Sell screen reworked: orders as clean cards, one main button each (branch `claude/confident-dirac-ig3gmy`; behind `TCG_UI_SELL_ENABLED`; not merged, not deployed)
+
+- **Owner (24 Dec, phone screenshots):** "The 'Sell' page layout is trash to be honest, looks horrible it needs to be cleaner and smoother and simpler."
+- **Orders tab, top to bottom:** the orders, next payout on one row, the sold list, then "Sales totals" folded shut. Orders are cards on the page itself, as on the approved `Selling` screen, not boxes inside a box inside a box.
+- **One order card:** order number and state; the card's name with its price on the right; one main button; quiet lines; where the money is, as the last line.
+- **One main button a card:** the label button ("Get label" / "Print label") when the app has the label; else "Mark as posted"; else "Post this order". Where one of the first two is there, "Post this order" is a text link.
+- **Removed from view (still in the page; the switch brings all of it back):** "Post this order" on a card that is posted or on hold (a held card says "do not post"); a delivery line that only repeats the card's label ("Posted" under "Posted"); the founders' routine line "Shopify Shipping verification available." (any other words in that slot stay); the sentence under "Next payout" (the "Estimated" / "Available now" tag stays); the small explanations under three of the four totals (the commission rate stays).
+- **Sold cards, payouts and sale breakdowns on a phone:** one card of rows in place of a box per line. An "amount" that is words ("Fees not settled yet") is drawn as a small note, so a figure and a sentence no longer take turns in the same place.
+- **How:** `drui-sell.css` and `drui-sell.js` only. The price, the totals and the payout card are the page's own elements, moved; the script makes no request and works out no figure. No server change, no migration, no new switch.
+- **Not changed:** every request, figure, rule and route; For sale; the Stripe and payout frequency panels on Payouts; the screen with the switch off.
+- **Tests:** `tests/ui/drui-sell.cjs` (11 checks: moved price, states, repeats, totals fold, off and fail-closed). `tests/ui/drui-sell-browser.py` fixture part: 0 failures (contrast, sideways scroll, 44 px controls, script-not-run identical to the shell). Its real-app part was not run.
+- **Pictures (example orders, not live data):** `docs/ui/app-redesign-20261223/sell-rework-orders-phone-390-before-after.png`, `sell-rework-payouts-phone-390-before-after.png`, `sell-rework-orders-desktop-after.png`.
+- **Not fixed here (figures and states, not layout):** proceeds above revenue at 0% commission; "9 pending" beside "confirmed"; order #1006 listed under "To post" while posted. Each needs its own look at the data.
+- **Not verified:** the real app; the owner's iPhone.
+
 ## 24 December 2026 — First screen: no coverage box above weekly movers; wanted cards have pictures (branch `claude/confident-dirac-ig3gmy`; not merged, not deployed)
 
 - **Owner (24 Dec, phone screenshots):** "We should remove that information box in the weekly movers" and, of the wanted list, "We need thumbnails of those cards".
