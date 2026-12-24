@@ -205,9 +205,13 @@ function fixture({shell=true,collect=true,loadShell=true,loadCollect=true,drop=n
   { // Item screen tidy (24 Dec): light confirmation, channels as rows. Nothing that acts is hidden.
     const css=read('drui-collect.css');
     const rule=sel=>{const at=css.indexOf(sel+'{');assert.ok(at>=0,sel);return css.slice(at,css.indexOf('}',at));};
-    // The number stays in the page for screen readers (clipped, not display:none).
-    assert.match(rule('.owner-item-quantity > .owner-item-quantity-value'),/clip-path:inset\(50%\)/);
-    assert.ok(!/display:none/.test(rule('.owner-item-quantity > .owner-item-quantity-value')));
+    // Quantity is a stepper: minus, number, plus. The page's own two buttons, never hidden, still named for screen readers.
+    assert.match(rule('.owner-item-quantity > button:first-of-type::before'),/content:"\+"/);
+    assert.match(rule('.owner-item-quantity > button:last-of-type:not(:first-of-type)::before'),/content:"\\2212"/);
+    assert.match(rule('.owner-item-quantity > button:last-of-type:not(:first-of-type)'),/order:1/);
+    assert.match(rule('.owner-item-quantity > .owner-item-quantity-value'),/order:2/);
+    const inv=read('owner-inventory.js');
+    assert.ok(inv.includes('add.setAttribute("aria-label", "Add another copy")')&&inv.includes('remove.setAttribute("aria-label", "Remove this copy")'));
     assert.match(rule('.owner-item-confirmation-actions > button.danger'),/background:var\(--drui-danger\)/);
     assert.match(rule('.owner-item-confirmation'),/background:var\(--drui-tag-needs-bg\)/);
     // Hidden: only the two lines that repeat the channel's own state. Never a button.

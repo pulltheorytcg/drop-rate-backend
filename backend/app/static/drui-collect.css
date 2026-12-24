@@ -142,10 +142,6 @@ body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-d
   body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .drui-collect-actions{grid-template-columns:repeat(2,minmax(0,220px))}
 }
 
-/* Copies: adding one is an ordinary action; removing one is the red link, as on the approved screen. */
-body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-quantity > button{min-height:48px!important;background:var(--drui-surface)!important;border:1px solid var(--drui-ink)!important;border-radius:var(--drui-radius-control)!important;color:var(--drui-ink)!important;font-weight:700!important;box-shadow:none!important}
-body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-quantity > button:last-of-type:not(:first-of-type){border-color:transparent!important;background:none!important;color:var(--drui-danger)!important}
-
 /* "Other ways to add" opens the page's own Add sheet without its Scan and Search rows (drui-collect.js marks them). */
 body.premium-hub.collector-workspace[data-drui-collect-ready="on"] #hub-add-dialog .hub-add-choice[hidden]{display:none!important}
 body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .drui-collect-other > span{display:block}
@@ -154,11 +150,19 @@ body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .drui-collect
 /* Item screen tidy (owner's phone check, 24 Dec: "these look like ass too"). The dark number box, the dark
    confirm and channel buttons and the three cramped channel tiles were the old theme showing through.
    Styling only: every button, request and rule is the page's own. */
-/* Quantity: the sentence above already says how many; the number stays for screen readers only. */
-body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-quantity{display:flex!important;flex-wrap:wrap;gap:8px 12px;align-items:center}
-body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-quantity > .owner-item-quantity-value{position:absolute!important;width:1px!important;height:1px!important;overflow:hidden!important;clip-path:inset(50%);padding:0!important;border:0!important}
-body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-quantity > button{flex:1 1 140px}
-body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-quantity > button:disabled{opacity:.45}
+/* Quantity is a stepper (owner, 24 Dec: "+ or - quantities should be simple enough"): minus, the number, plus.
+   They are the page's own "Remove this copy" and "Add another copy" buttons, which keep those names for
+   screen readers; a tap still only proposes the change, and the box below confirms it. */
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-quantity{display:flex!important;flex-direction:row!important;flex-wrap:nowrap!important;align-items:center;justify-content:flex-start;gap:14px}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-quantity > .owner-item-quantity-value{order:2;flex:0 0 auto;display:block!important;width:auto!important;min-width:44px;margin:0!important;padding:0!important;background:none!important;border:0!important;box-shadow:none!important;font-size:28px!important;font-weight:800!important;letter-spacing:-.02em;line-height:1!important;color:var(--drui-ink)!important;text-align:center}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-quantity > .owner-item-quantity-value.unsaved{color:var(--drui-tag-needs-ink)!important}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-quantity > button{flex:0 0 48px;width:48px!important;min-width:0!important;height:48px!important;min-height:48px!important;padding:0!important;border-radius:var(--drui-radius-pill)!important;background:var(--drui-surface)!important;border:1px solid var(--drui-ink)!important;color:var(--drui-ink)!important;font-size:0!important;line-height:1!important;box-shadow:none!important}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-quantity > button::before{font-size:26px;font-weight:500;line-height:1}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-quantity > button:first-of-type{order:3}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-quantity > button:first-of-type::before{content:"+"}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-quantity > button:last-of-type:not(:first-of-type){order:1;border-color:var(--drui-ink)!important;background:var(--drui-surface)!important;color:var(--drui-ink)!important}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-quantity > button:last-of-type:not(:first-of-type)::before{content:"\2212"}
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-quantity > button:disabled{opacity:.35}
 body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-quantity-feedback{font-size:14px!important;font-weight:600!important;color:var(--drui-tag-needs-ink)!important}
 body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-quantity-feedback:empty,body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-confirmation:empty{display:none!important}
 body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-confirmation{padding:14px!important;border:0!important;border-radius:var(--drui-radius-control)!important;background:var(--drui-tag-needs-bg)!important;box-shadow:none!important}
@@ -167,7 +171,8 @@ body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-d
 body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-confirmation-actions > button{flex:1 1 100%;min-height:48px!important;padding:0 14px!important;border-radius:var(--drui-radius-control)!important;background:var(--drui-surface)!important;border:1px solid var(--drui-ink)!important;color:var(--drui-ink)!important;font-size:15px!important;font-weight:700!important;box-shadow:none!important}
 body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-confirmation-actions > button.primary{background:var(--drui-action)!important;border-color:var(--drui-action)!important;color:#ffffff!important}
 body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-confirmation-actions > button.danger{background:var(--drui-danger)!important;border-color:var(--drui-danger)!important;color:#ffffff!important}
-body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-stock .owner-item-note{font-size:13px!important;line-height:1.45!important;color:var(--drui-muted)!important}
+/* With a stepper the sentence explaining the two buttons is not needed. */
+body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-stock .owner-item-note{display:none!important}
 /* "Item details" closed is one row, not a half-empty card. */
 body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-facts:not([open]){padding-top:0!important;padding-bottom:0!important;min-height:0!important}
 body.premium-hub.collector-workspace[data-drui-collect-ready="on"] .owner-item-dialog .owner-item-facts:not([open]) > :not(summary){display:none!important}
