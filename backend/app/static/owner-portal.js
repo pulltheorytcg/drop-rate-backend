@@ -1687,6 +1687,7 @@ function renderSales(items) {
 
   for (const item of items) {
     const row = document.createElement("tr");
+    if (item.inventory_id) row.dataset.inventoryId = String(item.inventory_id);
     const cardNumber = item.card_number ? ` #${item.card_number}` : "";
     const variant = item.variant ? ` · ${item.variant}` : "";
     const values = [

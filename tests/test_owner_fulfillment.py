@@ -94,6 +94,7 @@ def test_live_like_paged_query_never_leaks_other_owner_or_address(monkeypatch):
     owner = uuid4()
     other_owner = uuid4()
     item_id = uuid4()
+    inventory_id = uuid4()
     captured = []
 
     class FakeConnection:
@@ -114,6 +115,8 @@ def test_live_like_paged_query_never_leaks_other_owner_or_address(monkeypatch):
             captured.append(("page", statement, params))
             assert params == (owner, 25, 0)
             assert "sol.owner_id=$1" in statement
+            # The item ID returned for the picture is the seller's own item: same owner-bound join.
+            assert "i.id as inventory_id" in statement and "on i.id=oi.inventory_id and i.owner_id=$1" in statement
             assert "where oi.owner_id=$1" in statement
             return [{
                 "order_item_id": item_id,
@@ -121,6 +124,7 @@ def test_live_like_paged_query_never_leaks_other_owner_or_address(monkeypatch):
                 "source_reference": "8506160775515",
                 "order_status": "PAID",
                 "placed_at": "2026-10-10T14:00:00+00:00",
+                "inventory_id": inventory_id,
                 "inventory_code": "INV-EXAMPLE",
                 "physical_status": "SOLD",
                 "card_name": "Illustrative card",
@@ -156,6 +160,7 @@ def test_live_like_paged_query_never_leaks_other_owner_or_address(monkeypatch):
     assert response["total"] == 1 and len(response["items"]) == 1
     assert response["items"][0]["order_item_id"] == str(item_id)
     assert response["items"][0]["can_confirm_dispatched"] is False
+    assert response["items"][0]["inventory_id"] == str(inventory_id)
     assert "customer_email" not in str(response)
     assert "shipping_address" not in str(response)
     assert str(other_owner) not in str(response)
