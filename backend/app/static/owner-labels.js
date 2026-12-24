@@ -101,7 +101,7 @@
     }
   }
 
-  function addressForm(item, existing) {
+  function addressForm(existing, onSaved) {
     const form = node("form", "owner-label-address");
     form.noValidate = true;
     const fields = [
@@ -144,8 +144,8 @@
       save.disabled = true;
       message.textContent = "Saving…";
       try {
-        await apiRequest("/api/v1/fulfilment/posting-address", {method: "PUT", body: JSON.stringify(body)});
-        apply(item, await readState(item));
+        const saved = await apiRequest("/api/v1/fulfilment/posting-address", {method: "PUT", body: JSON.stringify(body)});
+        await onSaved(saved?.address || body, {save, message});
       } catch (error) {
         const detail = error?.detail;
         message.textContent = Array.isArray(detail) && detail[0]?.msg
@@ -163,13 +163,20 @@
       existing = (await apiRequest("/api/v1/fulfilment/posting-address")).address;
     } catch (_error) { /* start with an empty form */ }
     if (!box.isConnected || box.querySelector(".owner-label-address")) return;
-    box.append(addressForm(item, existing));
+    box.append(addressForm(existing, async () => apply(item, await readState(item))));
   }
 
   function draw(item, box) {
     const label = item.shopify_label || {};
     box.replaceChildren();
     box.dataset.state = String(label.state || "");
+    // While the app's label is the route, the by-hand form stays out of the way.
+    const card = box.closest(".owner-dispatch-item");
+    if (card) {
+      const viaApp = ["GET_LABEL", "GETTING", "PRINT"].includes(label.state) || label.reason?.code === "ADDRESS_MISSING";
+      if (viaApp && card.dataset.labelByHand !== "on") card.dataset.labelRoute = "app";
+      else delete card.dataset.labelRoute;
+    }
     const service = label.service_label ? `${label.service_label} · ` : "";
     const button = node("button", "owner-label-button");
     button.type = "button";
@@ -182,7 +189,15 @@
       const change = node("button", "owner-label-link", "Change posting address");
       change.type = "button";
       change.addEventListener("click", () => { change.remove(); showAddress(item, box); });
-      box.append(button, note, change);
+      const byHand = node("button", "owner-label-link", "Post without this label");
+      byHand.type = "button";
+      byHand.addEventListener("click", () => {
+        if (!card) return;
+        card.dataset.labelByHand = "on";
+        delete card.dataset.labelRoute;
+        byHand.remove();
+      });
+      box.append(button, note, change, byHand);
     } else if (label.state === "GETTING") {
       button.textContent = "Getting label…";
       button.disabled = true;
@@ -297,7 +312,61 @@
     // The dialog is created by owner-fulfill-wizard.js in this same event.
     if (wizardItem) Promise.resolve().then(() => { if (wizardItem === item) drawWizard(item); });
   });
+  /* The posting address outside an order: asked once at the top of Sell, kept in Profile.
+     Both do nothing while labels are switched off (the read is refused). */
+  async function readAddress() {
+    if (document.body.dataset.postageLabels !== "on") return null;
+    try {
+      return {address: (await apiRequest("/api/v1/fulfilment/posting-address")).address || null};
+    } catch (_error) {
+      return null;
+    }
+  }
+
+  function addressPanel(id, kicker, title, text) {
+    const panel = node("section", "owner-panel owner-posting-address");
+    panel.id = id;
+    const heading = node("div", "owner-panel-heading");
+    const inner = node("div");
+    inner.append(node("span", "owner-section-kicker", kicker), node("h3", "", title), node("p", "", text));
+    heading.append(inner);
+    panel.append(heading);
+    return panel;
+  }
+
+  async function showProfileAddress() {
+    const grid = document.querySelector("#owner-view-profile .owner-profile-grid");
+    if (!grid) return;
+    const found = await readAddress();
+    document.getElementById("owner-posting-address-profile")?.remove();
+    if (!found) return;
+    const panel = addressPanel("owner-posting-address-profile", "Selling", "Posting address",
+      "The UK address you post sold cards from. It is printed on postage labels as the return address.");
+    panel.append(addressForm(found.address, async (_saved, {save, message}) => {
+      save.disabled = false;
+      message.textContent = "Saved.";
+    }));
+    grid.append(panel);
+  }
+
+  async function showSellAddressPrompt() {
+    const sales = document.getElementById("owner-view-sales");
+    if (!sales) return;
+    const found = await readAddress();
+    document.getElementById("owner-posting-address-prompt")?.remove();
+    if (!found || found.address) return;
+    const panel = addressPanel("owner-posting-address-prompt", "Before your first sale", "Add the address you post from",
+      "Do this once and your postage labels are ready with one tap when a card sells.");
+    panel.append(addressForm(null, async () => {
+      panel.remove();
+      document.getElementById("owner-dispatch-refresh")?.click();
+    }));
+    sales.prepend(panel);
+  }
+
   document.addEventListener("owner-view-changed", (event) => {
     if (event.detail?.view !== "sales") { wizardItem = null; boxes.clear(); }
+    if (event.detail?.view === "sales") showSellAddressPrompt();
+    if (event.detail?.view === "profile") showProfileAddress();
   });
 })();

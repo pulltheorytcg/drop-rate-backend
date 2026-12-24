@@ -31,10 +31,11 @@ const PRINT={state:"PRINT",can_get:false,can_print:true,service:"ROYAL_MAIL_TRAC
 const problem=(code,message,next_step,can_get=false)=>({state:"PROBLEM",can_get,can_print:false,reason:{code,message,next_step}});
 function httpError(status,detail){const error=new Error("refused");error.status=status;error.detail=detail;return error;}
 
-function fixture(item,api={}){
+function fixture(item,api={},page={}){
   const html=fs.readFileSync(path.join(root,"owner.html"),"utf8").replace(/<script[^>]*><\/script>/g,"");
   const dom=new JSDOM(html,{url:"https://drop-rate.test/owner",runScripts:"outside-only",pretendToBeVisual:true});
   const w=dom.window,context=dom.getInternalVMContext(),calls=[];
+  if(page.labels)w.document.body.dataset.postageLabels="on";   // what the server marks while labels are on
   w.scrollTo=()=>{};
   w.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
   w.HTMLDialogElement.prototype.close=function(){this.open=false;};
@@ -287,6 +288,66 @@ function fixture(item,api={}){
     assert.equal(f.button(),null);
     assert.match(f.text(),/Label bought/);
     assert.match(f.text(),/Drop Rate will send you the label\./);
+    f.finish();checks++;
+  }
+
+  { // While the app's label is the route, the by-hand form is out of the way; one tap brings it back.
+    const f=fixture(sold(GET));
+    await tick();
+    const card=f.box().closest(".owner-dispatch-item");
+    assert.equal(card.dataset.labelRoute,"app");
+    const byHand=[...f.box().querySelectorAll(".owner-label-link")].find(b=>b.textContent==="Post without this label");
+    byHand.click();
+    assert.equal(card.dataset.labelRoute,undefined);
+    assert.equal(f.posts(),0,"showing the by-hand route buys nothing");
+    f.finish();checks++;
+  }
+
+  { // A refusal keeps the by-hand route in view, because that is what the seller needs next.
+    const f=fixture(sold({state:"PROBLEM",can_get:true,can_print:false,reason:{code:"SHOPIFY_LABELS_NOT_READY",
+      message:"Label buying is not switched on in the Shopify store yet. Nothing was bought.",next_step:"Post this one the usual way."}}));
+    await tick();
+    assert.equal(f.box().closest(".owner-dispatch-item").dataset.labelRoute,undefined);
+    f.finish();checks++;
+  }
+
+  { // Labels on, no address yet: Sell asks once before any order needs it; saving removes the prompt.
+    let saved=null;
+    const f=fixture(sold(GET),{put:body=>{saved=body;return {address:body};}},{labels:true});
+    await tick();
+    const prompt=f.d.getElementById("owner-posting-address-prompt");
+    assert.ok(prompt,"the prompt is at the top of Sell");
+    assert.match(prompt.textContent,/Add the address you post from/);
+    for(const [name,value] of [["first_name","Sam"],["last_name","Seller"],["address1","1 Test Road"],["city","London"],["postcode","E1 1AA"]])
+      prompt.querySelector(`input[name="${name}"]`).value=value;
+    prompt.querySelector("form").dispatchEvent(new f.w.Event("submit",{cancelable:true}));
+    await tick();
+    assert.equal(saved.postcode,"E1 1AA");
+    assert.equal(f.d.getElementById("owner-posting-address-prompt"),null);
+    assert.equal(f.posts(),0,"saving an address buys nothing");
+    f.finish();checks++;
+  }
+
+  { // Labels on, address saved: no prompt on Sell; Profile shows it, filled in, to change.
+    const f=fixture(sold(GET),{address:{first_name:"Sam",last_name:"Seller",address1:"1 Test Road",address2:"",city:"London",postcode:"E1 1AA"}},{labels:true});
+    await tick();
+    assert.equal(f.d.getElementById("owner-posting-address-prompt"),null);
+    f.d.dispatchEvent(new f.w.CustomEvent("owner-view-changed",{detail:{view:"profile"}}));
+    await tick();
+    const panel=f.d.getElementById("owner-posting-address-profile");
+    assert.ok(panel);
+    assert.equal(panel.querySelector('input[name="postcode"]').value,"E1 1AA");
+    f.finish();checks++;
+  }
+
+  { // Labels off (no mark on the page): Profile asks nothing and shows nothing.
+    const f=fixture(sold());
+    await tick();
+    const before=f.calls.length;
+    f.d.dispatchEvent(new f.w.CustomEvent("owner-view-changed",{detail:{view:"profile"}}));
+    await tick();
+    assert.equal(f.calls.length,before);
+    assert.equal(f.d.getElementById("owner-posting-address-profile"),null);
     f.finish();checks++;
   }
 

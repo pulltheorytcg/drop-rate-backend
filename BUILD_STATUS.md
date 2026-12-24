@@ -1,3 +1,14 @@
+## 24 December 2026 — Postage labels: first live try, posting address in Sell and Profile, clearer order card
+
+- **First live try (24 Dec, order #1006):** switched on in production (`TCG_SHOPIFY_LABELS_ENABLED`, `TCG_SHOPIFY_LABEL_BUYER_SERVICE_ENABLED`, daily cap 1). Shopify refused with `TERMS_OF_SERVICE_NOT_ACCEPTED`; nothing was bought. The owner then bought that label in Shopify admin (Royal Mail Tracked 48, £2.95 as reported by the owner). **Not yet proven:** a label bought through the app. The next Shopify order is the test.
+- **What changed (no switch of its own; all of it only shows while labels are on):**
+  - That refusal now has its own plain wording (`SHOPIFY_LABELS_NOT_READY`), and a Shopify refusal no longer says "Drop Rate will send you the label".
+  - Posting address: asked once at the top of Sell when none is saved, and kept in Profile to change. Same routes and table as before (`/api/v1/fulfilment/posting-address`); the owner page carries `data-postage-labels="on"` only while labels are on, so nothing is asked while they are off.
+  - Order card: the label area sits under the order details; while the app's label is the route the tracking box and "Mark as posted" are hidden behind "Post without this label".
+- **Removed from view:** on a card with Get label / Getting label / Print label, the tracking number box, "Mark as posted" and its help line, until "Post without this label" is tapped. They are unchanged on every other card.
+- **Files:** `backend/app/shipping_labels.py`, `backend/app/ui_shell.py`, `backend/app/main.py`, `backend/app/static/owner-labels.js`, `owner-labels.css`, `drui-sell.css`, tests `tests/test_label_polish.py`, `tests/ui/owner-labels.cjs`.
+- **Not done:** daily limits still at the test setting; `TCG_SHOPIFY_LABEL_DOCUMENT_HOSTS` not set (needs one app-bought label first); address is not asked on the create-account page.
+
 ## 23 December 2026 — Postage labels: buy the buyer's chosen service when Shopify's codes are unknown (built, OFF)
 
 - **Why:** the Print label button (built 2 Dec, `TCG_SHOPIFY_LABELS_ENABLED`, off) was blocked on Shopify's carrier and service codes. Shopify publishes no list of them and they cannot be read through the API.
