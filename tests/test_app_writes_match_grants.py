@@ -64,10 +64,23 @@ SNAPSHOT = ROOT / "tests" / "fixtures" / "tcg_api_production_grants.json"
 # (migration 20261004133308_marketing_specialists_v1.sql). The app's inserts
 # name exactly the granted columns; test_column_level_inserts_name_only_granted_columns
 # below keeps that true.
+# The two social post tables are the same shape (migration 20261225120000_social_posts_v1.sql,
+# not yet applied: their snapshot entries say so and must be confirmed after applying).
 KNOWN_COLUMN_INSERTS = {
     "tcg.marketing_specialist_jobs": {"id", "revision", "created_by", "input", "input_sha256"},
     "tcg.marketing_specialist_runs": {"job_id", "revision", "stage", "created_by", "input", "input_sha256",
                                       "prompt_version", "prompt_sha256", "model"},
+    "tcg.social_posts": {"created_by", "post_date", "revision", "post_type", "content", "content_sha256"},
+    "tcg.social_post_decisions": {"post_id", "content_sha256", "decision", "decided_by", "note"},
+}
+MARKETING_MIGRATION = "20261004133308_marketing_specialists_v1.sql"
+SOCIAL_POSTS_MIGRATION = "20261225120000_social_posts_v1.sql"
+# The migration that holds each column-level table's grants.
+GRANTING_MIGRATION = {
+    "tcg.marketing_specialist_jobs": MARKETING_MIGRATION,
+    "tcg.marketing_specialist_runs": MARKETING_MIGRATION,
+    "tcg.social_posts": SOCIAL_POSTS_MIGRATION,
+    "tcg.social_post_decisions": SOCIAL_POSTS_MIGRATION,
 }
 
 # UPDATE on named columns only (no table UPDATE): the app may set only these.
@@ -78,7 +91,11 @@ KNOWN_COLUMN_UPDATES = {
     "tcg.marketing_specialist_runs": {"state", "output", "output_sha256", "usage", "finished_at"},
 }
 # Tables where tcg_api has no UPDATE at all; any app UPDATE is refused.
-NO_UPDATE = {"tcg.marketing_specialist_jobs"}
+NO_UPDATE = {"tcg.marketing_specialist_jobs", "tcg.social_posts", "tcg.social_post_decisions"}
+
+
+def _migration(table: str) -> str:
+    return (ROOT / "database" / "migrations" / GRANTING_MIGRATION[table]).read_text(encoding="utf-8").lower()
 
 _NAME = r"[a-z_][a-z0-9_]*"
 WRITE = re.compile(rf"\b(insert\s+into|update|delete\s+from)\s+((?:tcg|tcg_private)\.{_NAME})", re.IGNORECASE)
@@ -234,10 +251,8 @@ def test_every_app_write_and_row_lock_is_granted_in_production():
 
 def test_column_level_inserts_name_only_granted_columns():
     grants = _grants()
-    migration = (ROOT / "database" / "migrations" / "20261004133308_marketing_specialists_v1.sql").read_text(
-        encoding="utf-8").lower()
     for table, columns in KNOWN_COLUMN_INSERTS.items():
-        granted = re.search(rf"grant insert\(([^)]*)\) on {re.escape(table)} to tcg_api", migration)
+        granted = re.search(rf"grant insert\(([^)]*)\) on {re.escape(table)} to tcg_api", _migration(table))
         assert granted and {c.strip() for c in granted.group(1).split(",")} == columns, table
     for path, line, sql in _sql_strings():
         for table, columns in INSERT_COLUMNS.findall(sql):
@@ -263,15 +278,13 @@ def test_update_set_parser():
 
 def test_column_level_updates_set_only_granted_columns():
     grants = _grants()
-    migration = (ROOT / "database" / "migrations" / "20261004133308_marketing_specialists_v1.sql").read_text(
-        encoding="utf-8").lower()
     for table, columns in KNOWN_COLUMN_UPDATES.items():
-        granted = re.search(rf"grant update\(([^)]*)\) on {re.escape(table)} to tcg_api", migration)
+        granted = re.search(rf"grant update\(([^)]*)\) on {re.escape(table)} to tcg_api", _migration(table))
         assert granted and {c.strip() for c in granted.group(1).split(",")} == columns, table
         assert "ucol" in grants[table] and "u" not in grants[table], table
     for table in NO_UPDATE:
         assert not {"u", "ucol"} & grants[table], table
-        assert not re.search(rf"grant[^;]*\bupdate\b[^;]*\bon\s+(?:table\s+)?{re.escape(table)}\b", migration)
+        assert not re.search(rf"grant[^;]*\bupdate\b[^;]*\bon\s+(?:table\s+)?{re.escape(table)}\b", _migration(table))
     seen = set()
     for path, line, sql in _sql_strings():
         for table, columns in _updates(sql):

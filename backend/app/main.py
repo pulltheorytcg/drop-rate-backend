@@ -180,6 +180,7 @@ from .unlinked_stock_links import router as unlinked_stock_links_router
 from .duplicate_row_repoint import router as duplicate_row_repoint_router
 from .listing_names_report import router as listing_names_report_router
 from .scanner_events import router as scanner_events_router
+from .social_posts_api import router as social_posts_router, social_posts_enabled, stamp_social_posts
 
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -712,12 +713,13 @@ def create_app() -> FastAPI:
 
     @app.get("/owner", include_in_schema=False)
     async def owner_portal() -> HTMLResponse:
-        return HTMLResponse(mark_postage_labels(stamp_shell(
+        return HTMLResponse(stamp_social_posts(mark_postage_labels(stamp_shell(
             (STATIC_DIR / "owner.html").read_text(encoding="utf-8"),
             enabled=getattr(settings, "ui_shell_enabled", False),
             shop=ui_shop_enabled(),
             collect=getattr(settings, "ui_collect_enabled", False),
-            sell=getattr(settings, "ui_sell_enabled", False)), enabled=postage_labels_enabled()))
+            sell=getattr(settings, "ui_sell_enabled", False)), enabled=postage_labels_enabled()),
+            enabled=social_posts_enabled()))
 
     @app.get("/owner/join", include_in_schema=False)
     async def owner_join() -> HTMLResponse:
@@ -891,6 +893,7 @@ def create_app() -> FastAPI:
     app.include_router(duplicate_row_repoint_router)
     app.include_router(listing_names_report_router)
     app.include_router(scanner_events_router)
+    app.include_router(social_posts_router)
     app.include_router(recognition_cardsight_coverage_router)
     app.include_router(recognition_free_path_benchmark_router)
     app.include_router(catalogue_profile_backfill_router)
