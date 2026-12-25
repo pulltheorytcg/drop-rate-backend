@@ -28,7 +28,7 @@ def channel(target='instagram_feed', **media_changes):
     formats = {'instagram_feed': ('image', 'instagram_feed_image', 1080, 1350),
                'instagram_reel': ('video', 'instagram_reel', 1080, 1920),
                'youtube_short': ('video', 'youtube_short', 1080, 1920),
-               'tiktok_draft': ('video', 'tiktok_video', 1080, 1920)}
+               'tiktok_video': ('video', 'tiktok_video', 1080, 1920)}
     kind, key, width, height = formats[target]
     return {'target': target, 'title': 'Title' if target == 'youtube_short' else '', 'caption': 'Back in stock.',
             'alt_text': 'A card', 'media': {**media(kind, key, width, height), **media_changes}}
@@ -67,7 +67,7 @@ def test_all_four_targets_validate_and_hash_round_trips():
     ({'channels': [channel('instagram_feed', width=1080, height=1080)]}, 'WRONG_DIMENSIONS'),
     ({'channels': [channel('youtube_short', width=1920, height=1080)]}, 'WRONG_DIMENSIONS'),
     ({'channels': [channel('instagram_feed', format_key='instagram_carousel_slide')]}, 'WRONG_FORMAT'),
-    ({'channels': [channel('tiktok_draft', format_key='youtube_short')]}, 'WRONG_FORMAT'),
+    ({'channels': [channel('tiktok_video', format_key='youtube_short')]}, 'WRONG_FORMAT'),
     ({'channels': [channel('youtube_short'), channel('youtube_short')]}, 'DUPLICATE_TARGET'),
     ({'channels': [channel('instagram_feed', kind='video', content_type='video/mp4')]}, 'WRONG_MEDIA_KIND'),
     ({'channels': [channel('instagram_reel', content_type='image/jpeg')]}, 'WRONG_MEDIA_KIND'),
@@ -163,7 +163,7 @@ async def test_approved_post_returns_content_only_for_an_approval_of_exactly_tha
 def test_the_contract_names_are_unchanged():
     assert sp.POST_TYPES == ('new_in_stock', 'weekly_movers', 'chase_card_spotlight', 'release_radar',
                              'collector_know_how', 'community_question', 'behind_the_scenes')
-    assert sp.TARGETS == ('instagram_feed', 'instagram_reel', 'youtube_short', 'tiktok_draft')
+    assert sp.TARGETS == ('instagram_feed', 'instagram_reel', 'youtube_short', 'tiktok_video')
     import inspect
     assert list(inspect.signature(sp.create_draft).parameters) == ['connection', 'actor_user_id', 'post_date', 'content']
     assert list(inspect.signature(sp.decide).parameters) == ['connection', 'post_id', 'content_sha256', 'decision',

@@ -14,8 +14,10 @@ Nothing here is live. Every part is behind a switch that defaults off.
 - Formats: 4:5 image for the Instagram feed; 9:16 video for Reels, TikTok and Shorts.
 - Catalogue stock pictures may be used in social posts (exact printing only, CLAUDE.md §9).
 - No narration rule; no background music. Voiceovers are added by a person in the app if wanted.
-- No Buffer. Instagram and YouTube are posted directly through Drop Rate's own developer apps.
-  TikTok videos are sent to the account's TikTok drafts and a person posts them in the app.
+- Publishing goes through Buffer (owner decision, 25 December 2026, replacing the earlier plan of
+  Drop Rate's own Meta, Google and TikTok developer apps). Buffer holds the three account
+  connections; the backend holds one Buffer key. Targets: Instagram feed, Instagram Reel,
+  YouTube Short, TikTok video.
 - A person approves each post before anything is published (assumed until the owner says otherwise).
 
 ## Flow
@@ -48,7 +50,7 @@ commands (CLAUDE.md §3, §12). No step is longer than n8n's 120-second HTTP lim
 | Post record and approval screen | `social_posts.py`, `social_posts_api.py`, owner app | `TCG_SOCIAL_POSTS_ENABLED` |
 | Picture and video maker, media storage | `social_media_render.py`, `social_media_store.py` | none (pure functions) |
 | Daily plan and research agent | `social_daily_plan.py`, `social_research_agent.py` | `TCG_SOCIAL_DAILY_PLAN_ENABLED`, `TCG_SOCIAL_RESEARCH_ENABLED` |
-| Account connections and publishers | `social_connections.py`, `social_publishers.py`, `social_publish.py` | `TCG_SOCIAL_CONNECT_ENABLED`, `TCG_SOCIAL_PUBLISH_ENABLED` |
+| Publisher (through Buffer) | `social_publishers.py`, `social_publish.py` | `TCG_SOCIAL_PUBLISH_ENABLED` |
 | Assemble step, daily schedule, delivery checks | `social_daily_assemble.py`, n8n `DRSocialDailyV1` | `TCG_SOCIAL_DAILY_ENABLED`, n8n workflow inactive |
 
 Weekly rota (default): Monday new in stock, Tuesday collector know-how, Wednesday weekly

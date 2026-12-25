@@ -23,7 +23,7 @@
   };
   const TARGETS = {
     instagram_feed: "Instagram feed picture", instagram_reel: "Instagram Reel",
-    youtube_short: "YouTube Short", tiktok_draft: "TikTok draft (you post it in the TikTok app)",
+    youtube_short: "YouTube Short", tiktok_video: "TikTok video",
   };
   const STATES = {WAITING: "Waiting for you", APPROVED: "Approved", REJECTED: "Rejected"};
   const ORIGINS = {own_data: "Our own data", web_research: "Web research", supplied: "Supplied by us"};

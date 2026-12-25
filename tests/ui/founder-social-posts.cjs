@@ -23,7 +23,7 @@ const post = (extra = {}) => ({
        media: media('image', 'instagram_feed_image', 1080, 1350)},
       {target: 'youtube_short', title: 'Charizard is back', caption: 'Short caption', alt_text: 'Video of the card',
        media: media('video', 'youtube_short', 1080, 1920)},
-      {target: 'tiktok_draft', title: '', caption: 'TikTok caption', alt_text: 'Video',
+      {target: 'tiktok_video', title: '', caption: 'TikTok caption', alt_text: 'Video',
        media: {...media('video', 'tiktok_video', 1080, 1920), url: 'http://insecure.test/x.mp4'}},
     ],
     evidence: [
@@ -90,7 +90,7 @@ const post = (extra = {}) => ({
   assert.ok(sectionOrder.indexOf('social-post-reasons') < sectionOrder.indexOf('social-post-channel'), 'reasons before the posts');
   const channels = [...detail.querySelectorAll('.social-post-channel')];
   assert.deepEqual(channels.map(c => c.querySelector('.social-post-target').textContent),
-    ['Instagram feed picture', 'YouTube Short', 'TikTok draft (you post it in the TikTok app)']);
+    ['Instagram feed picture', 'YouTube Short', 'TikTok video']);
   const img = channels[0].querySelector('img.social-post-file');
   assert.equal(img.getAttribute('src'), 'https://media.droprate.test/instagram_feed_image.jpg', 'the hosted picture itself');
   assert.equal(channels[0].querySelector('a').getAttribute('href'), 'https://media.droprate.test/instagram_feed_image.jpg');

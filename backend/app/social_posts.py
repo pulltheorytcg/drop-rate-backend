@@ -27,13 +27,13 @@ PostType = Literal[
 POST_TYPES: tuple[str, ...] = PostType.__args__  # type: ignore[attr-defined]
 
 # Where one piece of content goes. instagram_feed is the 4:5 image; the other three are the
-# 9:16 video. tiktok_draft is sent to the account's TikTok drafts for a person to post in the app.
-Target = Literal['instagram_feed', 'instagram_reel', 'youtube_short', 'tiktok_draft']
+# 9:16 video. All four are published through Buffer (owner decision, 25 December 2026).
+Target = Literal['instagram_feed', 'instagram_reel', 'youtube_short', 'tiktok_video']
 TARGETS: tuple[str, ...] = Target.__args__  # type: ignore[attr-defined]
 # social_media_specs.FORMATS key each target must match exactly.
 TARGET_FORMAT: dict[str, str] = {
     'instagram_feed': 'instagram_feed_image', 'instagram_reel': 'instagram_reel',
-    'youtube_short': 'youtube_short', 'tiktok_draft': 'tiktok_video',
+    'youtube_short': 'youtube_short', 'tiktok_video': 'tiktok_video',
 }
 Decision = Literal['APPROVED', 'REJECTED']
 
