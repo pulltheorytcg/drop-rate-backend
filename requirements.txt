@@ -12,6 +12,9 @@ pytest-asyncio==0.26.0
 graphql-core==3.2.6
 tzdata==2026.1
 Pillow==11.3.0
+# Daily social videos (social_media_render.py): ships one static ffmpeg binary (GPLv3 build;
+# see THIRD_PARTY_NOTICES.md and docs/SOCIAL_MEDIA_MAKER.md). Called as a separate program.
+imageio-ffmpeg==0.8.2
 boto3==1.40.64
 # Bounded, incremental parsing of the permitted MTGJSON bulk metadata feed.
 ijson==3.6.0

@@ -1,0 +1,30 @@
+# Bounded schema contract for social_media_store.py, copied from the Admin API types
+# (checked 25 Dec 2026 with Shopify's own schema browser):
+# https://shopify.dev/docs/api/admin-graphql/latest/objects/GenericFile
+# https://shopify.dev/docs/api/admin-graphql/latest/mutations/fileCreate
+# https://shopify.dev/docs/api/admin-graphql/latest/mutations/stagedUploadsCreate
+# Only the fields the social media store uses are represented.
+scalar URL
+enum FileStatus { UPLOADED PROCESSING READY FAILED }
+enum FileContentType { EXTERNAL_VIDEO FILE IMAGE MODEL_3D VIDEO }
+enum FileCreateInputDuplicateResolutionMode { APPEND_UUID RAISE_ERROR REPLACE }
+enum FilesErrorCode { FILENAME_ALREADY_EXISTS INVALID INVALID_DUPLICATE_MODE_FOR_TYPE NON_IMAGE_MEDIA_PER_SHOP_LIMIT_EXCEEDED }
+enum FileErrorCode { UNKNOWN INVALID_SIGNATURE }
+enum StagedUploadHttpMethodType { POST PUT }
+enum StagedUploadTargetGenerateUploadResource { FILE IMAGE MODEL_3D VIDEO }
+input FileCreateInput { originalSource: String! alt: String contentType: FileContentType filename: String duplicateResolutionMode: FileCreateInputDuplicateResolutionMode }
+input StagedUploadInput { resource: StagedUploadTargetGenerateUploadResource! filename: String! mimeType: String! httpMethod: StagedUploadHttpMethodType fileSize: String }
+interface File { id: ID! fileStatus: FileStatus! alt: String }
+type FileError { code: FileErrorCode! message: String }
+type GenericFile implements File { id: ID! fileStatus: FileStatus! alt: String url: URL mimeType: String originalFileSize: Int fileErrors: [FileError!]! }
+type MediaImage implements File { id: ID! fileStatus: FileStatus! alt: String }
+type FilesUserError { field: [String!] message: String! code: FilesErrorCode }
+type FileCreatePayload { files: [File!] userErrors: [FilesUserError!]! }
+type StagedUploadParameter { name: String! value: String! }
+type StagedMediaUploadTarget { url: URL resourceUrl: URL parameters: [StagedUploadParameter!]! }
+type UserError { field: [String!] message: String! }
+type StagedUploadsCreatePayload { stagedTargets: [StagedMediaUploadTarget!] userErrors: [UserError!]! }
+type FileConnection { nodes: [File!]! }
+interface Node { id: ID! }
+type Mutation { fileCreate(files: [FileCreateInput!]!): FileCreatePayload stagedUploadsCreate(input: [StagedUploadInput!]!): StagedUploadsCreatePayload }
+type Query { files(first: Int, query: String): FileConnection! node(id: ID!): File }
