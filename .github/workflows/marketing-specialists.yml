@@ -6,6 +6,11 @@ on:
       - 'backend/app/marketing_specialist*'
       - 'backend/app/automation_commands.py'
       - 'backend/app/social_pilot*'
+      - 'backend/app/social_daily_plan.py'
+      - 'backend/app/social_research_agent.py'
+      - 'database/migrations/*_social_daily_plan_audit.sql'
+      - 'tests/*social_daily_plan*'
+      - 'tests/*social_research*'
       - 'backend/app/approved_social_pilot.json'
       - 'automation/n8n/marketing/**'
       - 'automation/n8n/pilot/**'
@@ -46,8 +51,10 @@ jobs:
         run: |
           PYTHONPATH=backend python tests/marketing_postgres_smoke.py
           PYTHONPATH=backend python tests/social_pilot_postgres.py
+          PGPASSWORD=disposable-ci-only psql -h 127.0.0.1 -U postgres -d marketing_test -c 'create database social_plan_test'
+          SOCIAL_PLAN_TEST_DSN=postgresql://postgres:disposable-ci-only@127.0.0.1:5432/social_plan_test PYTHONPATH=backend:tests python tests/social_daily_plan_postgres.py
       - name: Targeted contracts with machine-readable test counts
-        run: PYTHONPATH=backend pytest -o addopts='' -q tests/test_marketing_specialists.py tests/test_marketing_specialist_api.py tests/test_social_pilot.py tests/test_social_pilot_api.py tests/test_social_pilot_media.py tests/test_social_pilot_diagnostics.py --junitxml=/tmp/marketing-tests.xml
+        run: PYTHONPATH=backend pytest -o addopts='' -q tests/test_marketing_specialists.py tests/test_marketing_specialist_api.py tests/test_social_pilot.py tests/test_social_pilot_api.py tests/test_social_pilot_media.py tests/test_social_pilot_diagnostics.py tests/test_social_daily_plan.py tests/test_social_research_agent.py --junitxml=/tmp/marketing-tests.xml
 
   n8n-import:
     runs-on: ubuntu-latest

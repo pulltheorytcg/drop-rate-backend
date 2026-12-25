@@ -634,3 +634,9 @@ router.include_router(marketing_specialist_router)
 from .social_pilot import router as approved_social_pilot_router
 
 router.include_router(approved_social_pilot_router)
+
+# Daily social posting, step 1 (plan and evidence). Same signed-body verifier; 404 unless
+# TCG_SOCIAL_DAILY_PLAN_ENABLED is on. It creates a marketing job and never publishes.
+from .social_daily_plan import router as social_daily_plan_router
+
+router.include_router(social_daily_plan_router)
