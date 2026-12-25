@@ -16,7 +16,7 @@ publishes, changes stock, prices, ownership, settlement or ledger rows.
 | `backend/app/social_daily_plan.py` | rota, evidence builders, repeat avoidance, PostgreSQL store, signed command |
 | `backend/app/social_research_agent.py` | research step: Claude with the web search server tool, then code checks |
 | `backend/app/marketing_specialists.py` | the one allowed change: optional `post_type`, `card_refs` and `Evidence.origin` |
-| `database/migrations/20261225120000_social_daily_plan_audit.sql` | allows one more audit entity type (not applied) |
+| `database/migrations/20261225120100_social_daily_plan_audit.sql` | allows one more audit entity type (not applied) |
 | `tests/test_social_daily_plan.py`, `tests/test_social_research_agent.py` | unit tests, no network |
 | `tests/social_daily_plan_postgres.py` | real-PostgreSQL smoke (CI job "Marketing specialist integration") |
 
@@ -162,7 +162,7 @@ transaction as its job, in the existing append-only `tcg.marketplace_audit_event
 SELECT/INSERT; RLS checks owner and actor): `SOCIAL_RESEARCH_REQUESTED` (the daily limit counts these),
 `SOCIAL_RESEARCH_FINISHED` (state, reason, counts, token usage) and `SOCIAL_PLAN_CREATED` (rota and
 chosen post type, fallback reason, counts), all with `entity_type = 'SOCIAL_DAILY_PLAN'` and `entity_id`
-= the plan's job id. That entity type needs migration `20261225120000_social_daily_plan_audit.sql`
+= the plan's job id. That entity type needs migration `20261225120100_social_daily_plan_audit.sql`
 (additive: it redefines the check with every existing value plus `SOCIAL_DAILY_PLAN`, the same shape as
 the recognition-benchmark migration). **Not applied.** Until it is applied the command fails closed:
 the research REQUESTED row and the plan row both fail the check, so no paid call is made and no job is
@@ -199,4 +199,4 @@ seller stock featured too (perhaps with seller consent), that is a one-line chan
    question automatically, or stay BLOCKED for a person to look at (current)?
 3. How should behind-the-scenes material be supplied (upload in the owner app)? Until then Sunday is a
    community question.
-4. Approve applying `20261225120000_social_daily_plan_audit.sql` when this part is released.
+4. Approve applying `20261225120100_social_daily_plan_audit.sql` when this part is released.

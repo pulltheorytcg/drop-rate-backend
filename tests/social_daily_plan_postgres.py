@@ -118,7 +118,7 @@ async def main():
     await install(admin)
     await admin.execute((ROOT / 'database/migrations/20261004133308_marketing_specialists_v1.sql').read_text())
     async with admin.transaction():
-        await admin.execute((ROOT / 'database/migrations/20261225120000_social_daily_plan_audit.sql').read_text())
+        await admin.execute((ROOT / 'database/migrations/20261225120100_social_daily_plan_audit.sql').read_text())
 
     async def setup(connection):
         await connection.execute('set role tcg_api')

@@ -65,7 +65,7 @@ STORE = 'https://droprate.co.uk/'
 STORE_HOSTS = {'droprate.co.uk', 'www.droprate.co.uk'}
 # Where a reviewer can see the same weekly-movers figures (the founder's own collection screen data).
 MOVERS_SOURCE = 'https://app.droprate.co.uk/api/v1/inventory/intelligence'
-AUDIT_ENTITY = 'SOCIAL_DAILY_PLAN'     # added to the audit table's check by 20261225120000_social_daily_plan_audit.sql
+AUDIT_ENTITY = 'SOCIAL_DAILY_PLAN'     # added to the audit table's check by 20261225120100_social_daily_plan_audit.sql
 
 BRAND_CONTEXT = (
     "Drop Rate (droprate.co.uk) is a UK shop and community for people who collect trading cards, comics "
