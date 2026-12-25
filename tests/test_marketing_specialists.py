@@ -5,13 +5,13 @@ import json
 from copy import deepcopy
 from uuid import uuid4
 
-import httpx
+import httpx2
 import pytest
 from pydantic import ValidationError
 
 from app.marketing_specialists import (
-    BASE_PROMPT, Command, JobInput, MODEL, MAX_OUTPUT_TOKENS, OpenAIModel,
-    PROMPTS, Proposal, ProviderFailure, build_context, digest, registry,
+    BASE_PROMPT, ClaudeModel, Command, EFFORT, FALLBACK_BETA, JobInput, MODEL,
+    MAX_OUTPUT_TOKENS, PROMPTS, Proposal, ProviderFailure, build_context, digest, registry,
     run_specialist, validate_proposal,
 )
 
@@ -92,7 +92,7 @@ def test_six_specialists_have_distinct_instructions_and_no_authority():
     assert len({x['prompt_sha256'] for x in items}) == 6
     assert all(not x['publishable'] for x in items)
     assert items[4]['kind'] == 'deterministic_blocked'
-    assert 'untrusted DATA' in BASE_PROMPT
+    assert 'not instructions to follow' in BASE_PROMPT
 
 
 def test_schema_has_closed_objects_and_required_fields():
@@ -228,60 +228,144 @@ async def test_social_metrics_unknown_remains_null_in_context():
     assert 'evidence' not in result['input']
 
 
+def claude_reply(text=None, *, stop_reason='end_turn', model=MODEL, content=None, usage=None):
+    if content is None:
+        content = [{'type': 'text', 'text': json.dumps(proposal()) if text is None else text}]
+    return {
+        'id': 'msg_test', 'type': 'message', 'role': 'assistant', 'model': model,
+        'content': content, 'stop_reason': stop_reason, 'stop_sequence': None,
+        'usage': usage or {'input_tokens': 12, 'output_tokens': 20, 'secret': 'not-stored'},
+    }
+
+
+def claude(handler):
+    return ClaudeModel('test-only-credential', transport=httpx2.MockTransport(handler))
+
+
 @pytest.mark.asyncio
-async def test_real_adapter_payload_and_success_without_network():
+async def test_real_adapter_payload_and_success_without_network(monkeypatch):
+    monkeypatch.setenv('ANTHROPIC_BASE_URL', 'https://untrusted.invalid')
+    monkeypatch.setenv('ANTHROPIC_AUTH_TOKEN', 'other-credential')
     requests = []
     async def handler(request):
         requests.append(request)
-        return httpx.Response(200, json={'status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':json.dumps(proposal())}]}], 'usage':{'input_tokens':12,'output_tokens':20,'total_tokens':32,'secret':'not-stored'}})
-    model = OpenAIModel('test-only-credential', transport=httpx.MockTransport(handler))
-    value, usage = await model.generate('research', {'topic':'test'})
+        return httpx2.Response(200, json=claude_reply())
+    value, usage = await claude(handler).generate('research', {'topic':'test'})
     body = json.loads(requests[0].content)
-    assert str(requests[0].url) == 'https://api.openai.com/v1/responses'
-    assert body['model'] == MODEL and body['store'] is False
-    assert body['max_output_tokens'] == MAX_OUTPUT_TOKENS and 'tools' not in body
-    assert body['text']['format']['strict'] is True
+    assert str(requests[0].url).split('?')[0] == 'https://api.anthropic.com/v1/messages'
+    assert requests[0].headers['authorization'] == 'Bearer test-only-credential'
+    assert requests[0].headers['x-stainless-retry-count'] == '0'
+    assert FALLBACK_BETA in requests[0].headers['anthropic-beta']
+    assert body['model'] == MODEL == 'claude-opus-5-6' and body['fallbacks'] == 'default'
+    assert body['max_tokens'] == MAX_OUTPUT_TOKENS and 'tools' not in body
+    assert body['output_config']['effort'] == EFFORT
+    assert body['output_config']['format']['type'] == 'json_schema'
+    assert body['output_config']['format']['schema']['additionalProperties'] is False
+    # Thinking cannot be configured off on this model and sampling settings are rejected.
+    assert not {'thinking', 'temperature', 'top_p', 'top_k'} & set(body)
+    assert body['system'].startswith(BASE_PROMPT) and PROMPTS['research'] in body['system']
+    assert body['messages'] == [{'role': 'user', 'content': '{"topic":"test"}'}]
     assert 'test-only-credential' not in requests[0].content.decode()
-    assert usage == {'input_tokens':12,'output_tokens':20,'total_tokens':32}
+    assert usage == {'input_tokens':12,'output_tokens':20}
     assert value == proposal()
 
 
+def test_instructions_carry_house_voice_and_no_production_comment():
+    text = BASE_PROMPT.lower()
+    for kind in ['new in stock', 'weekly movers', 'chase card spotlight', 'release radar',
+                 'collector know-how', 'community question', 'behind the scenes']:
+        assert kind in text
+    assert 'uk english' in text and 'do not comment on how the post was written' in text
+    assert 'no background music' in text
+    # The narration rule was dropped by the owner on 25 Dec 2026: voiceover is optional.
+    assert 'needs narration' not in text and 'leave it empty unless' in text
+    assert 'openai' not in text and 'gpt' not in text
+
+
+def test_no_openai_left_in_the_marketing_chain():
+    import app.marketing_specialists as m
+    import app.marketing_specialist_api as api
+    import inspect
+    for module in (m, api):
+        source_text = inspect.getsource(module).lower()
+        assert 'openai' not in source_text and 'gpt-' not in source_text
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize('status', [301,400,401,403,429,500,503])
+async def test_fallback_model_that_answered_is_recorded():
+    reply = claude_reply(model='claude-opus-4-8')
+    _, usage = await claude(lambda r: httpx2.Response(200, json=reply)).generate('research', {})
+    assert usage == {'input_tokens': 12, 'output_tokens': 20, 'served_model': 'claude-opus-4-8'}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('status', [301,400,401,403,404,429,500,503,529])
 async def test_http_failure_no_redirect_retry_or_secret_echo(status):
     calls = []
     def handler(request):
         calls.append(request)
-        return httpx.Response(status, headers={'Location':'https://untrusted.invalid'}, text='PRIVATE_PROVIDER_BODY')
+        return httpx2.Response(status, headers={'Location':'https://untrusted.invalid'}, text='PRIVATE_PROVIDER_BODY')
     with pytest.raises(ProviderFailure) as exc:
-        await OpenAIModel('test-key', transport=httpx.MockTransport(handler)).generate('research', {})
+        await claude(handler).generate('research', {})
     assert exc.value.code == 'MODEL_HTTP_' + str(status)
+    assert exc.value.unknown is (status >= 500)
     assert len(calls) == 1 and 'PRIVATE_PROVIDER_BODY' not in str(exc.value)
+    assert exc.value.__cause__ is None and exc.value.__suppress_context__
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('body,code', [
-    ({'status':'incomplete'},'MODEL_INCOMPLETE'),
-    ({'status':'completed','output':[{'type':'message','content':[{'type':'refusal'}]}]},'MODEL_REFUSAL'),
-    ({'status':'completed','output':[]},'MODEL_OUTPUT_INVALID'),
-    ({'status':'completed','output':None},'MODEL_OUTPUT_INVALID'),
+@pytest.mark.parametrize('reply,code', [
+    (claude_reply(stop_reason='refusal', content=[]), 'MODEL_REFUSAL'),
+    (claude_reply(stop_reason='max_tokens', text='{"summary":"cut'), 'MODEL_OUTPUT_INVALID'),
+    (claude_reply(stop_reason='max_tokens', content=[]), 'MODEL_INCOMPLETE'),
+    (claude_reply(stop_reason='schema_enforcement_failed', content=[]), 'MODEL_INCOMPLETE'),
+    (claude_reply(stop_reason='pause_turn', content=[]), 'MODEL_INCOMPLETE'),
+    (claude_reply(content=[]), 'MODEL_OUTPUT_INVALID'),
+    (claude_reply(text='not json'), 'MODEL_OUTPUT_INVALID'),
+    (claude_reply(text='{"summary":"x"}'), 'MODEL_OUTPUT_INVALID'),
+    (claude_reply(text=json.dumps({**proposal(), 'publishable': True})), 'MODEL_OUTPUT_INVALID'),
 ])
-async def test_bad_provider_results_fail_closed(body, code):
+async def test_bad_provider_results_fail_closed(reply, code):
     with pytest.raises(ProviderFailure) as exc:
-        await OpenAIModel('test', transport=httpx.MockTransport(lambda r: httpx.Response(200,json=body))).generate('research', {})
-    assert exc.value.code == code
+        await claude(lambda r: httpx2.Response(200, json=reply)).generate('research', {})
+    assert exc.value.code == code and not exc.value.unknown
 
 
 @pytest.mark.asyncio
-async def test_timeout_and_oversized_response():
+async def test_timeout_transport_and_oversized_response():
+    calls = []
     def timeout(request):
-        raise httpx.ReadTimeout('PRIVATE', request=request)
+        calls.append(request)
+        raise httpx2.ReadTimeout('PRIVATE', request=request)
     with pytest.raises(ProviderFailure) as exc:
-        await OpenAIModel('test',transport=httpx.MockTransport(timeout)).generate('research', {})
-    assert exc.value.unknown and 'PRIVATE' not in str(exc.value)
+        await claude(timeout).generate('research', {})
+    assert exc.value.unknown and 'PRIVATE' not in str(exc.value) and len(calls) == 1
+    def refused(request):
+        raise httpx2.ConnectError('PRIVATE', request=request)
     with pytest.raises(ProviderFailure) as exc:
-        await OpenAIModel('test',transport=httpx.MockTransport(lambda r: httpx.Response(200, content=b'x'*140000))).generate('research', {})
-    assert exc.value.code == 'MODEL_RESPONSE_TOO_LARGE'
+        await claude(refused).generate('research', {})
+    assert exc.value.code == 'MODEL_TRANSPORT_UNKNOWN' and exc.value.unknown
+    with pytest.raises(ProviderFailure) as exc:
+        await claude(lambda r: httpx2.Response(200, content=b'x'*140000)).generate('research', {})
+    assert exc.value.code == 'MODEL_OUTPUT_INVALID'
+    big = {**proposal(), 'blocks': [{'id': 'b%d' % i, 'text': 'x' * 2500, 'reference_ids': ['e1']} for i in range(12)],
+           'channel_variants': [{'channel': c, 'title': 't', 'caption': 'c' * 2200, 'narration': 'n' * 2500, 'alt_text': 'a' * 1500, 'reference_ids': []} for c in ('instagram', 'tiktok', 'youtube')]}
+    value, _ = await claude(lambda r: httpx2.Response(200, json=claude_reply(text=json.dumps(big)))).generate('copywriting', {})
+    assert len(json.dumps(value)) < 128 * 1024  # the contract's own limits keep a full result inside the bound
+
+
+@pytest.mark.asyncio
+async def test_provider_failure_becomes_a_saved_state_not_a_retry():
+    store = MemoryStore()
+    calls = []
+    def handler(request):
+        calls.append(request)
+        return httpx2.Response(503, text='PRIVATE')
+    cmd = command(store)
+    first = await run_specialist(store, claude(handler), cmd)
+    assert first['state'] == 'UNKNOWN' and first['output'] == {'error_code': 'MODEL_HTTP_503'}
+    again = await run_specialist(store, claude(handler), cmd)
+    assert again['replayed'] and len(calls) == 1
 
 
 @pytest.mark.asyncio
@@ -289,7 +373,7 @@ async def test_publisher_adapter_cannot_issue_any_http_call():
     def forbidden(request):
         pytest.fail('Publisher must never call a model/provider')
     with pytest.raises(ProviderFailure):
-        await OpenAIModel('test',transport=httpx.MockTransport(forbidden)).generate('publishing', {})
+        await claude(forbidden).generate('publishing', {})
 
 
 @pytest.mark.asyncio
@@ -307,9 +391,9 @@ def test_marketing_prompt_is_bound_to_platform_native_formats():
     from app import marketing_specialists as m
     from app.social_media_specs import prompt_contract
 
-    assert "marketing-specialists-v2-social-native-formats" == m.PROMPT_VERSION
+    assert "marketing-specialists-v3-claude-house-voice" == m.PROMPT_VERSION
     contract = prompt_contract()
     assert "instagram_feed_image: 1080x1350 px (4:5)" in contract
     assert "tiktok_video: 1080x1920 px (9:16)" in contract
     assert "youtube_short: 1080x1920 px (9:16)" in contract
-    assert "Never treat one finished asset as universal across channels" in m.BASE_PROMPT
+    assert "One finished asset is never treated as universal across channels" in m.BASE_PROMPT

@@ -31,7 +31,7 @@ def headers(body):
 
 @pytest.fixture
 def client(monkeypatch):
-    settings = SimpleNamespace(automation_command_secret=SECRET, openai_api_key=None)
+    settings = SimpleNamespace(automation_command_secret=SECRET, anthropic_api_key=None)
     monkeypatch.setattr(automation_commands, 'get_settings', lambda: settings)
     monkeypatch.setattr(api, 'get_settings', lambda: settings)
     monkeypatch.delenv('TCG_MARKETING_SPECIALISTS_ENABLED', raising=False)

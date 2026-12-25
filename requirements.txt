@@ -4,6 +4,8 @@ asyncpg==0.30.0
 PyJWT[crypto]==2.10.1
 pydantic==2.11.4
 httpx==0.28.1
+# Claude, for the marketing specialists. It brings httpx2, which sits beside httpx.
+anthropic==2.25.0
 pytest==8.3.5
 pytest-asyncio==0.26.0
 # Railway runs the Shopify schema regression in its pre-deploy test gate.

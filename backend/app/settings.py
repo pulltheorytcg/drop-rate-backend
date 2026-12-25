@@ -385,6 +385,8 @@ class Settings:
     stripe_connect_live_enabled: bool = False
     stripe_payout_execution_enabled: bool = False
     openai_api_key: str | None = None
+    # Marketing specialists only (Claude). Recognition still reads openai_api_key.
+    anthropic_api_key: str | None = None
     recognition_model: str = "gpt-5.6-sol"
     recognition_exact_threshold_bps: int = 8200
     recognition_min_margin_bps: int = 1000
@@ -800,6 +802,7 @@ class Settings:
                 "TCG_STRIPE_PAYOUT_EXECUTION_ENABLED", False
             ),
             openai_api_key=_optional("TCG_OPENAI_API_KEY"),
+            anthropic_api_key=_optional("TCG_ANTHROPIC_API_KEY"),
             recognition_model=(
                 os.getenv("TCG_RECOGNITION_MODEL", "gpt-5.6-sol").strip()
                 or "gpt-5.6-sol"

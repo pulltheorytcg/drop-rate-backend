@@ -14,7 +14,7 @@ from .access_control import require_platform_admin
 from .db import user_connection
 from .marketing_run_attention import record_marketing_attention
 from .marketing_specialists import (
-    Command, JobInput, MODEL, PROMPT_VERSION, OpenAIModel, StrictModel,
+    Command, JobInput, MODEL, PROMPT_VERSION, ClaudeModel, StrictModel,
     digest, registry, run_specialist,
 )
 from .settings import get_settings
@@ -191,10 +191,10 @@ async def read_job(request: Request):
 async def run_stage(request: Request):
     command = await verified(request, Command)
     require_enabled()
-    key = get_settings().openai_api_key
+    key = get_settings().anthropic_api_key
     if not key and command.stage != 'publishing':
         raise HTTPException(503, 'Marketing model credential not configured')
-    result = await run_specialist(store_for(request, command), OpenAIModel(key or ''), command)
+    result = await run_specialist(store_for(request, command), ClaudeModel(key or ''), command)
     # n8n receives identifiers/status only. Review outputs live in PostgreSQL.
     selected = {key: result[key] for key in ('stage', 'state', 'reason', 'replayed', 'publishable', 'published') if key in result}
     return {**command.model_dump(mode='json'), **selected}
