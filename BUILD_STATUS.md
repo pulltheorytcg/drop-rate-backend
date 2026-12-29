@@ -1,3 +1,14 @@
+## 29 December 2026 — Shopify store: international postage lowered, footer rebuilt, three storefront fixes (store settings and live theme only; no backend code)
+
+- **Owner (29 Dec):** approved in chat: "Publish theme changes" and "Change postage rates".
+- **Postage (live, read back with `draftOrderCalculate`, nothing created):** Royal Mail International Tracked is **£10.95** for the Europe market (was £14.99) and **£13.95** for International (Selected Countries) (was £23.99). UK unchanged: Tracked 48 £2.90, free from £50; Tracked 24 £4.95.
+- **Where checkout rates live:** the store uses market-driven shipping, so checkout reads each **market's** shipping options (`marketUpdate` → `delivery.shipping`), not the General delivery profile. The profile is inert at checkout; this is why it showed Tracked 48 at £3.95 while checkout charged £2.90. Its two international rates were set to the same new values; its UK rate was left as found.
+- **Basis:** Royal Mail online prices from 5 Oct 2026 for International Tracked Large Letter, 100 g: Europe £9.80, rest of world £10.90 to £11.75.
+- **Backend:** no rule holds these amounts; postage is read from the order. `tests/test_seller_shipping_charges.py` and `tests/test_shopify_owner_net_postage_policy.py` use £14.99/£23.99 as sample inputs only and were not changed or run.
+- **Theme (live theme 206863499611, published):** new `sections/dr-brand-footer.liquid` replaces the two stock footer sections in `sections/footer-group.json`; `blocks/dr-copy-selector.liquid` hides the copy picker when the only copy is the page's own; `templates/index.json` turns off Shop Pay buttons on homepage tiles and gives the Dragon Ball tile a product.
+- **Checked live in a browser, desktop and phone:** footer present, old footer gone, no Shop Pay buttons on homepage tiles, product page shows one stock figure.
+- **Not done:** footer newsletter form not submitted; `snippets/dr-product-structured-data.liquid` still states £2.90 UK postage only; the older rate tables in `docs/SELLER_WHATNOT_AND_SHIPPING_FULFILLMENT_PLAN.md` and `docs/PHASE2_SYSTEM_MAP.md` are historical and not edited.
+
 ## 29 December 2026 — Football jobs no longer freeze the app; Railway waits for GitHub's checks (branch `fix/football-off-web-thread`; not merged, not deployed)
 
 - **Cause:** the football report and publish step did minutes of work on the web server's event loop, so no request was answered (up to four minutes on 29 Dec; restarts about 12 minutes apart on 24 and 29 Dec).
