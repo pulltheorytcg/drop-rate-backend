@@ -1,3 +1,33 @@
+## 29 December 2026 — Shopify store: returns and shipping policies rewritten to match checkout (store policies only; no backend code)
+
+- **Why:** Merchant Center still shows Misrepresentation on 687 of 687 product entries; the review requested on 13 Dec failed. Google names no page or product; its list asks for clear policies and for Merchant Center data to match the store.
+- **Owner (29 Dec):** "Apply both policies".
+- **Returns policy (live):** opens with "14 days to change your mind" for every online order; states who pays return postage and that refunds are made within 14 days; the old "All Sales Are Final" list now sits under "After the 14 days". No other section changed.
+- **Shipping policy (live):** states the checkout prices (UK Tracked 48 and Tracked 24, free-postage threshold, Europe and other international rates); names Royal Mail only (DPD and FedEx removed); Special Delivery for a card sold above the `posting_rules.py` threshold; lists the countries served (South America and Africa removed); "within 2 working days" as in `posting_rules.py`.
+- **How:** Shopify admin policy editor (the connector has no `write_legal_policies` scope). Both live pages were fetched afterwards and contain the approved text in full.
+- **Owner rule (29 Dec):** any game's cards may be offered to Google "as long as the images don't have a watermark across it". A Pokémon-only rule was started and removed the same day; nothing of it is on this branch.
+- **Not done:** Merchant Center still holds an out-of-date UK Tracked 48 price (Shopify's sync resets hand edits); `snippets/dr-product-structured-data.liquid` still says 0 to 1 days' handling; the "this exact copy" line (`shopify_completeness.py`, `SINGLE_COPY_NOTE`) is unchanged; the six SAMPLE-picture singles are still on Google until the entry below is merged and deployed; identity verification result not confirmed; no review requested.
+
+## 29 December 2026 — Google channel: SAMPLE-picture rule also counts pictures awaiting review, and is re-checked every six hours (branch `claude/charming-hamilton-8ccwyv`; not merged, not deployed; no migration)
+
+- **Owner (29 Dec):** One Piece cards with the SAMPLE mark must not be on Google Shopping; "I need this process automated".
+- **Found (live, read only):** 10 One Piece products were on Google & YouTube. Six ungraded singles show Bandai's SAMPLE picture; their picture record is `PENDING`, and the 13 Dec rule (`SAMPLE_WATERMARK_SQL`) looked only at `APPROVED` ones, so it passed them. The other four (three graded slabs with our own photos, one sealed box) are clean. Of 26 Dragon Ball products on Google, the three pictures looked at had no mark.
+- **Rule change (`shopify_google_channel.py`):** a Bandai card-list picture that is `APPROVED` or `PENDING` (not revoked) withholds the listing; our own photo must still be `APPROVED` to keep it on Google. Against live data the rule now names 263 of 488 live products (was 257); the six new ones are exactly those six.
+- **New (`shopify_google_watch.py`, `TCG_GOOGLE_WITHHOLD_WATCH_ENABLED`, default on):** every six hours, for live listings the rule withholds that are on Google now: remove from the Google & YouTube publication only, read back, one `SHOPIFY_GOOGLE_CHANNEL_WITHHELD` audit row per copy (`source: SCHEDULED_WATCH`). Never offers a product; never touches the shop, Shop, eBay, Whatnot, price, stock or picture. A failed check changes nothing. At most 50 removals a pass. Needs `TCG_SHOPIFY_GOOGLE_PUBLICATION_GID` and the maintenance actor, both already used by the existing rule and loops.
+- **Tests:** `tests/test_google_withhold_watch.py` (10): happy path, second pass does nothing, failed check, Shopify error and read-back mismatch on single listings, missing audit counted, cap, dry run, no publication, switch, no publish call in the module.
+- **Not done:** not merged or deployed, so the six singles are still on Google; the first pass has not run against Shopify; whether the maintenance actor may write these audit rows under row security is not checked (a refusal is logged and counted, the removal still stands). Not looked into: why a `PENDING` picture is shown on a live listing at all.
+
+## 29 December 2026 — Shopify store: international postage lowered, footer rebuilt, three storefront fixes (store settings and live theme only; no backend code)
+
+- **Owner (29 Dec):** approved in chat: "Publish theme changes" and "Change postage rates".
+- **Postage (live, read back with `draftOrderCalculate`, nothing created):** Royal Mail International Tracked is **£10.95** for the Europe market (was £14.99) and **£13.95** for International (Selected Countries) (was £23.99). UK unchanged: Tracked 48 £2.90, free from £50; Tracked 24 £4.95.
+- **Where checkout rates live:** the store uses market-driven shipping, so checkout reads each **market's** shipping options (`marketUpdate` → `delivery.shipping`), not the General delivery profile. The profile is inert at checkout; this is why it showed Tracked 48 at £3.95 while checkout charged £2.90. Its two international rates were set to the same new values; its UK rate was left as found.
+- **Basis:** Royal Mail online prices from 5 Oct 2026 for International Tracked Large Letter, 100 g: Europe £9.80, rest of world £10.90 to £11.75.
+- **Backend:** no rule holds these amounts; postage is read from the order. `tests/test_seller_shipping_charges.py` and `tests/test_shopify_owner_net_postage_policy.py` use £14.99/£23.99 as sample inputs only and were not changed or run.
+- **Theme (live theme 206863499611, published):** new `sections/dr-brand-footer.liquid` replaces the two stock footer sections in `sections/footer-group.json`; `blocks/dr-copy-selector.liquid` hides the copy picker when the only copy is the page's own; `templates/index.json` turns off Shop Pay buttons on homepage tiles and gives the Dragon Ball tile a product.
+- **Checked live in a browser, desktop and phone:** footer present, old footer gone, no Shop Pay buttons on homepage tiles, product page shows one stock figure.
+- **Not done:** footer newsletter form not submitted; `snippets/dr-product-structured-data.liquid` still states £2.90 UK postage only; the older rate tables in `docs/SELLER_WHATNOT_AND_SHIPPING_FULFILLMENT_PLAN.md` and `docs/PHASE2_SYSTEM_MAP.md` are historical and not edited.
+
 ## 29 December 2026 — Football jobs no longer freeze the app; Railway waits for GitHub's checks (branch `fix/football-off-web-thread`; not merged, not deployed)
 
 - **Cause:** the football report and publish step did minutes of work on the web server's event loop, so no request was answered (up to four minutes on 29 Dec; restarts about 12 minutes apart on 24 and 29 Dec).

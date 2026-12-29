@@ -427,6 +427,12 @@ def create_app() -> FastAPI:
             from . import store_own_stock
             maintenance_tasks.append(asyncio.create_task(store_own_stock.run_loop(
                 job_db, settings, settings.catalogue_maintenance_actor_user_id)))
+            # Google channel watch: every six hours, take live listings the standing rule withholds
+            # (SAMPLE or wrong-printing picture) off Google & YouTube only
+            # (TCG_GOOGLE_WITHHOLD_WATCH_ENABLED, default on; never offers anything).
+            from . import shopify_google_watch
+            maintenance_tasks.append(asyncio.create_task(shopify_google_watch.run_loop(
+                job_db, settings, settings.catalogue_maintenance_actor_user_id)))
             # Plan 31: daily Search Console read (quiet until TCG_GSC_SERVICE_ACCOUNT_JSON is set).
             from . import search_console
             maintenance_tasks.append(asyncio.create_task(search_console.run_loop(
