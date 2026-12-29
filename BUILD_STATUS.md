@@ -1,3 +1,12 @@
+## 29 December 2026 — Google channel: watermark rule also covers Bandai's Dragon Ball card-list pictures (branch `fix/google-dbs-sample-watermark`)
+
+- **Owner (29 Dec):** any game's cards may be offered to Google "as long as the images don't have a watermark across it"; "remove and fix EVERYTHING that would cause google an issue".
+- **Found (live, pictures looked at):** after #1714 the six One Piece singles left Google at the first pass (228 to 222 products on the channel). Of 26 Dragon Ball products still on it, 22 show a diagonal SAMPLE mark; each has a picture record from `dbs-cardgame.com/images/cardlist/`. The four Fusion World promos, the remaining four One Piece products (three slabs, one sealed box) and all 192 Pokémon pictures are clean.
+- **Change (`shopify_google_channel.py`):** `SAMPLE_WATERMARK_HOST_PATTERN` also matches `dbs-cardgame.com/images/cardlist/`. Same rule otherwise: our own approved photo keeps a listing on Google. Against live data it withholds 28 Dragon Ball Super listings (22 on Google now, 6 Pre-Release ones already off), no Fusion World, no Pokémon, and the same 263 One Piece as before.
+- **Effect once deployed:** the six-hourly watch removes the 22 from the Google & YouTube publication only. Shop, eBay, Whatnot, price, stock and pictures are untouched.
+- **Tests:** four host-pattern cases added to `tests/test_plan30_google_sample.py`.
+- **Also 29 Dec (settings, not code):** Merchant Center UK Tracked 48 policy set to the checkout price with 0 to 2 days' handling and 2 to 3 days' transit, London cut-off; Shopify's sync has reset this figure before.
+
 ## 29 December 2026 — Shopify store: returns and shipping policies rewritten to match checkout (store policies only; no backend code)
 
 - **Why:** Merchant Center still shows Misrepresentation on 687 of 687 product entries; the review requested on 13 Dec failed. Google names no page or product; its list asks for clear policies and for Merchant Center data to match the store.

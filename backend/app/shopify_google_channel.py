@@ -31,7 +31,13 @@ logger = logging.getLogger(__name__)
 GOOGLE_MIN_IMAGE_PX = 500
 SAMPLE_WATERMARK_PICTURE = "SAMPLE_WATERMARK_PICTURE"
 # Hosts whose card pictures carry Bandai's "SAMPLE" watermark.
-SAMPLE_WATERMARK_HOST_PATTERN = r"^https?://([a-z0-9-]+\.)*onepiece-cardgame\.com/"
+# Also Bandai's Dragon Ball Super Masters card list on dbs-cardgame.com: on
+# 29 Dec 2026 all 22 listings on Google with such a picture carried the mark.
+# Owner rule 29 Dec 2026: any game may be offered to Google "as long as the
+# images don't have a watermark across it".
+SAMPLE_WATERMARK_HOST_PATTERN = (
+    r"^https?://([a-z0-9-]+\.)*(onepiece-cardgame\.com/|dbs-cardgame\.com/images/cardlist/)"
+)
 
 # True when the copies' picture is a Bandai card-list image and none of them
 # has our own approved photo (FIRST_PARTY inventory picture), which would be
