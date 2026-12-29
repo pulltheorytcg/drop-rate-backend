@@ -734,7 +734,7 @@ async def test_one_piece_refresh_adds_exact_printings_only_with_the_switch(monke
 
     async def links_for(system, references, s, p, *, client):
         return await real(system, references, s, p, client=Client(), storage=Storage(stored(
-            timedelta(hours=1), blueprints=blueprints)), sleep=nosleep)
+            timedelta(hours=1), blueprints=blueprints)), now=NOW, sleep=nosleep)  # the stored copy's own clock
 
     writes, _ = harness(monkeypatch, one_piece_market, refs, singles, packaging, prices, links_for)
     monkeypatch.delenv(x.SETTING, raising=False)
