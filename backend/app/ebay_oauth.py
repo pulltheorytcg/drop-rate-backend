@@ -21,11 +21,13 @@ from .auth import AuthenticatedUser, require_user
 from .db import user_connection
 from .ebay_sell_client import (
     REQUIRED_SELLER_SCOPES,
+    SELL_STORES_SCOPE,
     EbaySellApiError,
     EbaySellClient,
     exchange_authorization_code,
 )
 from .ebay_seller_connection import (
+    shop_categories_enabled,
     encrypt_refresh_token,
     load_effective_seller_config,
     seller_client,
@@ -76,6 +78,44 @@ def _oauth_missing(settings: Settings) -> list[str]:
         "TCG_EBAY_OAUTH_ENCRYPTION_KEY": settings.ebay_oauth_encryption_key,
     }
     return [name for name, value in required.items() if not value]
+
+
+def _consent_scopes() -> tuple[str, ...]:
+    """Scopes named on eBay's consent screen: the shop scope only when switched on."""
+    if shop_categories_enabled():
+        return (*REQUIRED_SELLER_SCOPES, SELL_STORES_SCOPE)
+    return REQUIRED_SELLER_SCOPES
+
+
+async def _verified_seller_client(settings: Settings, refresh_token: str) -> EbaySellClient:
+    """A seller client whose first token eBay has issued.
+
+    With shop categories switched on the consent asked for the shop scope, so
+    the token is first requested with it. eBay answering 400 means this grant
+    does not hold that scope: the required scopes alone are then requested,
+    and the connection is stored without the shop scope (shop categories stay
+    unavailable; listing, orders and fees are unaffected).
+    """
+    def build(scopes: tuple[str, ...]) -> EbaySellClient:
+        return EbaySellClient(
+            client_id=settings.ebay_client_id or "",
+            client_secret=settings.ebay_client_secret or "",
+            refresh_token=refresh_token,
+            marketplace_id=settings.ebay_marketplace_id,
+            scopes=scopes,
+        )
+
+    if shop_categories_enabled():
+        seller = build((*REQUIRED_SELLER_SCOPES, SELL_STORES_SCOPE))
+        try:
+            await seller.user_access_token()
+            return seller
+        except EbaySellApiError as exc:
+            if exc.status_code != 400:
+                raise
+    seller = build(REQUIRED_SELLER_SCOPES)
+    await seller.user_access_token()
+    return seller
 
 
 def _safe_html(title: str, message: str, *, ok: bool) -> HTMLResponse:
@@ -881,7 +921,7 @@ async def start_ebay_oauth(
         "client_id": settings.ebay_client_id,
         "redirect_uri": settings.ebay_runame,
         "response_type": "code",
-        "scope": " ".join(REQUIRED_SELLER_SCOPES),
+        "scope": " ".join(_consent_scopes()),
         "state": state,
         "prompt": "login",
         "locale": "en-GB",
@@ -951,13 +991,7 @@ async def ebay_oauth_callback(
             redirect_uri=settings.ebay_runame or "",
         )
         refresh_token = str(token_data["refresh_token"])
-        seller = EbaySellClient(
-            client_id=settings.ebay_client_id or "",
-            client_secret=settings.ebay_client_secret or "",
-            refresh_token=refresh_token,
-            marketplace_id=settings.ebay_marketplace_id,
-        )
-        await seller.user_access_token()
+        seller = await _verified_seller_client(settings, refresh_token)
         scopes = sorted(seller.granted_scopes)
         required = set(REQUIRED_SELLER_SCOPES)
         if not required.issubset(set(scopes)):

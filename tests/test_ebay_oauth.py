@@ -95,7 +95,9 @@ def test_oauth_start_uses_ebay_production_authorize_url_and_csrf_state() -> None
     assert '"state": state' in source
     assert '"prompt": "login"' in source
     assert '"locale": "en-GB"' in source
-    assert '"scope": " ".join(REQUIRED_SELLER_SCOPES)' in source
+    # Consent names the required scopes; the shop scope is added only with its switch on (29 Dec 2026).
+    assert '"scope": " ".join(_consent_scopes())' in source
+    assert "return REQUIRED_SELLER_SCOPES" in source[source.index("def _consent_scopes"):source.index("async def _verified_seller_client")]
 
 
 def test_oauth_callback_exchanges_code_and_never_persists_plaintext_refresh_token() -> None:

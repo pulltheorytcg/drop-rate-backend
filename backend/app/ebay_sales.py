@@ -1111,6 +1111,12 @@ async def _publish_inventory_to_ebay(
             settings=settings,
             effective=effective,
         )
+        # The listing's place in the eBay shop (ebay_shop_categories.py; switch
+        # off by default). Never stops a publication: no category = as before.
+        from .ebay_shop_categories import publish_category_names
+        shop_categories = await publish_category_names(client, effective, item)
+        if shop_categories:
+            offer_payload["storeCategoryNames"] = shop_categories
         offer_id = str(plan["link"].get("offer_id") or "").strip()
         if not offer_id:
             offers = await client.get_offers(sku=item["inventory_code"])

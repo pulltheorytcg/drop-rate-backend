@@ -6,8 +6,8 @@ from uuid import UUID
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from .ebay_sell_client import EbaySellClient
-from .settings import Settings
+from .ebay_sell_client import REQUIRED_SELLER_SCOPES, SELL_STORES_SCOPE, EbaySellClient
+from .settings import Settings, _failsafe_boolean
 
 
 USABLE_STATUSES = frozenset({"CONNECTED", "READY"})
@@ -27,6 +27,23 @@ class EbayEffectiveSellerConfig:
     owner_id: UUID | None
     status: str | None
     granted_scopes: tuple[str, ...]
+
+
+def shop_categories_enabled() -> bool:
+    """eBay shop categories (ebay_shop_categories.py). Off unless switched on."""
+    return _failsafe_boolean("TCG_EBAY_SHOP_CATEGORIES_ENABLED", False)
+
+
+def seller_token_scopes(granted_scopes: Any) -> tuple[str, ...]:
+    """Scopes to ask eBay for when refreshing this seller's token.
+
+    Always the required set. The shop scope is added only when this
+    connection is recorded as holding it, because eBay refuses a refresh
+    that names a scope the seller never granted.
+    """
+    if SELL_STORES_SCOPE in tuple(granted_scopes or ()):
+        return (*REQUIRED_SELLER_SCOPES, SELL_STORES_SCOPE)
+    return REQUIRED_SELLER_SCOPES
 
 
 def _fernet(settings: Settings) -> Fernet:
@@ -182,6 +199,7 @@ def client_from_effective_config(
         client_secret=settings.ebay_client_secret,
         refresh_token=effective.refresh_token,
         marketplace_id=settings.ebay_marketplace_id,
+        scopes=seller_token_scopes(effective.granted_scopes),
     )
 
 

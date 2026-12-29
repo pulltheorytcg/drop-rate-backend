@@ -429,7 +429,11 @@ def test_withdrawn_approved_inventory_can_be_relisted_but_uninspected_return_can
 
 def test_ebay_refresh_token_requests_all_required_seller_scopes() -> None:
     source = EBAY_CLIENT.read_text()
-    assert '"scope": " ".join(REQUIRED_SELLER_SCOPES)' in source
+    # The refresh names the client's own scopes (29 Dec 2026, optional shop scope). They default to
+    # the required set and the client refuses to be built without every required scope.
+    assert '"scope": " ".join(self._scopes)' in source
+    assert "scopes: tuple[str, ...] = REQUIRED_SELLER_SCOPES" in source
+    assert "if not set(REQUIRED_SELLER_SCOPES).issubset(scopes):" in source
     assert "https://api.ebay.com/oauth/api_scope/sell.account" in REQUIRED_SELLER_SCOPES
     assert "https://api.ebay.com/oauth/api_scope/sell.inventory" in REQUIRED_SELLER_SCOPES
     assert "https://api.ebay.com/oauth/api_scope/sell.fulfillment" in REQUIRED_SELLER_SCOPES

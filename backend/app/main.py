@@ -56,6 +56,7 @@ from .media_api import router as media_api_router
 from .expanded_artwork_coverage import router as expanded_artwork_coverage_router
 from .ebay_privacy import router as ebay_privacy_router
 from .ebay_sales import router as ebay_sales_router
+from .ebay_shop_categories import router as ebay_shop_categories_router
 from .ebay_fees import router as ebay_fees_router
 from .ebay_refunds import router as ebay_refunds_router
 from .ebay_oauth import router as ebay_oauth_router
@@ -808,6 +809,7 @@ def create_app() -> FastAPI:
     app.include_router(collectible_identity_router, dependencies=[Depends(require_platform_admin_request)])
     app.include_router(ebay_privacy_router)
     app.include_router(ebay_sales_router)
+    app.include_router(ebay_shop_categories_router)
     app.include_router(ebay_fees_router)
     app.include_router(ebay_refunds_router)
     app.include_router(ebay_oauth_router)
