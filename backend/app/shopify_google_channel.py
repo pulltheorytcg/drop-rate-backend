@@ -33,15 +33,17 @@ SAMPLE_WATERMARK_PICTURE = "SAMPLE_WATERMARK_PICTURE"
 # Hosts whose card pictures carry Bandai's "SAMPLE" watermark.
 SAMPLE_WATERMARK_HOST_PATTERN = r"^https?://([a-z0-9-]+\.)*onepiece-cardgame\.com/"
 
-# True when the copies' approved picture is a Bandai card-list image and none
-# of them has our own approved photo (FIRST_PARTY inventory picture), which
-# would be shown instead. Read-only; tcg_api already reads media_assets.
+# True when the copies' picture is a Bandai card-list image and none of them
+# has our own approved photo (FIRST_PARTY inventory picture), which would be
+# shown instead. A picture still awaiting review counts (29 Dec 2026: six live
+# listings showed a PENDING Bandai picture and were on Google); only a revoked
+# or rejected one does not. Read-only; tcg_api already reads media_assets.
 SAMPLE_WATERMARK_SQL = f"""
 select exists(
   select 1 from tcg.inventory_items i
   join tcg.media_assets a on a.catalogue_id = i.catalogue_id or a.inventory_id = i.id
   where i.id = any($1::uuid[])
-    and a.approval_status = 'APPROVED' and a.revoked_at is null
+    and a.approval_status in ('APPROVED', 'PENDING') and a.revoked_at is null
     and coalesce(a.media_kind, 'IMAGE') = 'IMAGE'
     and a.public_source_url ~* '{SAMPLE_WATERMARK_HOST_PATTERN}'
 ) and not exists(

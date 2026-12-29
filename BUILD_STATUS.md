@@ -1,3 +1,12 @@
+## 29 December 2026 — Google channel: SAMPLE-picture rule also counts pictures awaiting review, and is re-checked every six hours (branch `claude/charming-hamilton-8ccwyv`; not merged, not deployed; no migration)
+
+- **Owner (29 Dec):** One Piece cards with the SAMPLE mark must not be on Google Shopping; "I need this process automated".
+- **Found (live, read only):** 10 One Piece products were on Google & YouTube. Six ungraded singles show Bandai's SAMPLE picture; their picture record is `PENDING`, and the 13 Dec rule (`SAMPLE_WATERMARK_SQL`) looked only at `APPROVED` ones, so it passed them. The other four (three graded slabs with our own photos, one sealed box) are clean. Of 26 Dragon Ball products on Google, the three pictures looked at had no mark.
+- **Rule change (`shopify_google_channel.py`):** a Bandai card-list picture that is `APPROVED` or `PENDING` (not revoked) withholds the listing; our own photo must still be `APPROVED` to keep it on Google. Against live data the rule now names 263 of 488 live products (was 257); the six new ones are exactly those six.
+- **New (`shopify_google_watch.py`, `TCG_GOOGLE_WITHHOLD_WATCH_ENABLED`, default on):** every six hours, for live listings the rule withholds that are on Google now: remove from the Google & YouTube publication only, read back, one `SHOPIFY_GOOGLE_CHANNEL_WITHHELD` audit row per copy (`source: SCHEDULED_WATCH`). Never offers a product; never touches the shop, Shop, eBay, Whatnot, price, stock or picture. A failed check changes nothing. At most 50 removals a pass. Needs `TCG_SHOPIFY_GOOGLE_PUBLICATION_GID` and the maintenance actor, both already used by the existing rule and loops.
+- **Tests:** `tests/test_google_withhold_watch.py` (10): happy path, second pass does nothing, failed check, Shopify error and read-back mismatch on single listings, missing audit counted, cap, dry run, no publication, switch, no publish call in the module.
+- **Not done:** not merged or deployed, so the six singles are still on Google; the first pass has not run against Shopify; whether the maintenance actor may write these audit rows under row security is not checked (a refusal is logged and counted, the removal still stands). Not looked into: why a `PENDING` picture is shown on a live listing at all.
+
 ## 29 December 2026 — Shopify store: international postage lowered, footer rebuilt, three storefront fixes (store settings and live theme only; no backend code)
 
 - **Owner (29 Dec):** approved in chat: "Publish theme changes" and "Change postage rates".
