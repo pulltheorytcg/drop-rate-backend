@@ -1,3 +1,13 @@
+## 29 December 2026 — Shopify store: returns and shipping policies rewritten to match checkout (store policies only; no backend code)
+
+- **Why:** Merchant Center still shows Misrepresentation on 687 of 687 product entries; the review requested on 13 Dec failed. Google names no page or product; its list asks for clear policies and for Merchant Center data to match the store.
+- **Owner (29 Dec):** "Apply both policies".
+- **Returns policy (live):** opens with "14 days to change your mind" for every online order; states who pays return postage and that refunds are made within 14 days; the old "All Sales Are Final" list now sits under "After the 14 days". No other section changed.
+- **Shipping policy (live):** states the checkout prices (UK Tracked 48 and Tracked 24, free-postage threshold, Europe and other international rates); names Royal Mail only (DPD and FedEx removed); Special Delivery for a card sold above the `posting_rules.py` threshold; lists the countries served (South America and Africa removed); "within 2 working days" as in `posting_rules.py`.
+- **How:** Shopify admin policy editor (the connector has no `write_legal_policies` scope). Both live pages were fetched afterwards and contain the approved text in full.
+- **Owner rule (29 Dec):** any game's cards may be offered to Google "as long as the images don't have a watermark across it". A Pokémon-only rule was started and removed the same day; nothing of it is on this branch.
+- **Not done:** Merchant Center still holds an out-of-date UK Tracked 48 price (Shopify's sync resets hand edits); `snippets/dr-product-structured-data.liquid` still says 0 to 1 days' handling; the "this exact copy" line (`shopify_completeness.py`, `SINGLE_COPY_NOTE`) is unchanged; the six SAMPLE-picture singles are still on Google until the entry below is merged and deployed; identity verification result not confirmed; no review requested.
+
 ## 29 December 2026 — Google channel: SAMPLE-picture rule also counts pictures awaiting review, and is re-checked every six hours (branch `claude/charming-hamilton-8ccwyv`; not merged, not deployed; no migration)
 
 - **Owner (29 Dec):** One Piece cards with the SAMPLE mark must not be on Google Shopping; "I need this process automated".
