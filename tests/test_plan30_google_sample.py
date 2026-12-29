@@ -122,6 +122,10 @@ def test_a_failed_check_withholds_rather_than_offers() -> None:
     ("https://onepiece-cardgame.com.evil.example/x.png", False),
     ("https://cdn.shopify.com/s/files/onepiece-cardgame.com.png", False),
     ("https://images.pokemontcg.io/sv3/211.png", False),
+    ("https://www.dbs-cardgame.com/images/cardlist/cardimg/BT13-029.png", True),
+    ("https://dbs-cardgame.com/images/cardlist/cardimg/BT18-051.png", True),
+    ("https://www.dbs-cardgame.com/fw/en/cardlist/FB07-010.png", False),
+    ("https://cardtrader.com/uploads/blueprints/image/1.jpg", False),
 ])
 def test_sample_host_pattern(url, sample) -> None:
     # PostgreSQL's ~* uses the same syntax for this pattern; case-insensitive.
