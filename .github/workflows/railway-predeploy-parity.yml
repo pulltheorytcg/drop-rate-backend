@@ -1,4 +1,6 @@
 name: Railway pre-deploy parity
+# Since 29 Dec 2026 Railway no longer runs pytest itself: its pre-deploy waits for this repository's push
+# checks on the commit, this job included (docs/FOOTBALL_OFF_EVENT_LOOP_20261229.md). Until then:
 # Railway's pre-deploy runs `python -m compileall -q backend && PYTHONPATH=backend
 # pytest` inside the production service before every deploy; if it fails or runs
 # past its time limit the deploy is FAILED and the old version keeps serving. That

@@ -307,7 +307,8 @@ async def _read_time_rules(pool, actor) -> tuple[dict, set]:
         from .football_parallel_links import absorbed_cards
         state = await stage.seasons_state()
         published = [season for season, known in state.items() if known.get("status") == "PUBLISHED"]
-        absorbed = absorbed_cards(publishable_lines(await stage.staged_lines(published)))
+        staged = await stage.staged_lines(published)
+        absorbed = await asyncio.to_thread(lambda: absorbed_cards(publishable_lines(staged)))
     return absorbed, hidden
 
 
