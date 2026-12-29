@@ -1,3 +1,15 @@
+## 29 December 2026 — eBay shop categories and shop branding (branch `claude/sweet-heisenberg-eqrpva`; built, OFF; not merged, not deployed)
+
+- **Owner (29 Dec):** the eBay shop subscription is paid for; "make it look like a shop. Sort out the categories and where each card should go"; "we need our logo/branding on the featured shop".
+- **Live before this entry (read only):** 252 live eBay listings, all ungraded single cards: One Piece 154 (80 Japanese, 74 English), Pokémon 93 (92 English, 1 Japanese), Dragon Ball 5. Seller connection READY, without eBay's shop scope.
+- **Built (`backend/app/ebay_shop_categories.py`, `TCG_EBAY_SHOP_CATEGORIES_ENABLED`, default off):** a fixed layout (Pokémon and One Piece each split English/Japanese, Dragon Ball, Graded Cards); `setup` adds the missing categories through eBay's Stores API, one at a time, read back; `file-listings` files live listings in batches; new listings are filed when published. Where a card goes comes from its own record (game, language, graded). Both write calls are dry run by default.
+- **Fails closed:** an uncovered card is not filed and is reported. A category not on the shop is never named. Nothing on the shop is renamed, moved or deleted. A filed listing is read back: still live, same price and quantity. A publication is never stopped by shop categories.
+- **Reconnect needed:** the shop scope (`sell.stores`) is asked for on eBay's consent screen only with the switch on, and on token refresh only for a connection recorded as holding it, so today's connection keeps working unchanged.
+- **Branding:** eBay takes the shop logo, billboard and description only through Seller Hub. Files at eBay's sizes in `docs/ebay-shop-branding/` (logo 300 and 600 square, billboard 1280 × 290), made from the existing Drop Rate logo; description text in the doc.
+- **Tests:** `tests/test_ebay_shop_categories.py` (26). Two tests that pinned the old scope wording now pin the new rule (`test_ebay_cross_channel.py`, `test_ebay_oauth.py`). Full suite passes. `tests/test_exact_printing_guides.py::test_one_piece_refresh_adds_exact_printings_only_with_the_switch` had been failing on `main` since 26 Dec: its stored copy is dated 19 Dec and it was read against today's clock, so after 7 days it counted as out of date. The test now passes its own fixed date; no application code changed for it.
+- **Not done:** not deployed; variable not set; eBay not reconnected; no call made to eBay's Stores API (field names from eBay's documentation, not observed); whether the eBay application is allowed the shop scope is unknown; no Founder HQ button; category creation is logged, not in the audit table (no schema change).
+- **Doc:** `docs/EBAY_SHOP_CATEGORIES_20261229.md`.
+
 ## 24 December 2026 — Sell: "To post" counts only orders not yet posted (branch `claude/confident-dirac-ig3gmy`; not merged, not deployed)
 
 - **Owner (24 Dec, recording):** eBay sales already posted "still show up as to post… it should move away after it's been posted".

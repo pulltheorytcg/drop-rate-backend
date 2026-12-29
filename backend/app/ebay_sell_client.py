@@ -6,7 +6,7 @@ import logging
 import re
 import time
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import httpx
 
@@ -90,6 +90,7 @@ def _failure_context(path: str, response: httpx.Response) -> tuple[str, list[int
         "/commerce/notification/v1/destination",
         "/commerce/notification/v1/subscription",
         "/commerce/notification/v1/topic",
+        "/sell/stores/v1/store",
     }:
         resource = "seller-api"
     try:
@@ -143,6 +144,11 @@ REQUIRED_SELLER_SCOPES = (
     "https://api.ebay.com/oauth/api_scope/sell.fulfillment.readonly",
     "https://api.ebay.com/oauth/api_scope/commerce.notification.subscription",
 )
+# The eBay shop's own categories (Stores API). Optional: a seller connected
+# before 29 Dec 2026 has not granted it, and asking eBay to refresh a token
+# with a scope the seller never granted is refused outright. It is therefore
+# requested only for a connection recorded as holding it.
+SELL_STORES_SCOPE = "https://api.ebay.com/oauth/api_scope/sell.stores"
 
 
 async def exchange_authorization_code(
@@ -233,9 +239,12 @@ class EbaySellClient:
         refresh_token: str,
         marketplace_id: str = "EBAY_GB",
         timeout_seconds: float = 20.0,
+        scopes: tuple[str, ...] = REQUIRED_SELLER_SCOPES,
     ) -> None:
         if not client_id.strip() or not client_secret.strip():
             raise ValueError("eBay application credentials are required")
+        if not set(REQUIRED_SELLER_SCOPES).issubset(scopes):
+            raise ValueError("eBay seller scopes must include every required scope")
         if not refresh_token.strip():
             raise ValueError("eBay seller refresh token is required")
         if not marketplace_id.strip():
@@ -245,6 +254,7 @@ class EbaySellClient:
         self._refresh_token = refresh_token.strip()
         self._marketplace_id = marketplace_id.strip()
         self._timeout = timeout_seconds
+        self._scopes = tuple(dict.fromkeys(scopes))
         self._access_token: str | None = None
         self._token_expires_at = 0.0
         self._token_lock = asyncio.Lock()
@@ -280,7 +290,7 @@ class EbaySellClient:
                     data={
                         "grant_type": "refresh_token",
                         "refresh_token": self._refresh_token,
-                        "scope": " ".join(REQUIRED_SELLER_SCOPES),
+                        "scope": " ".join(self._scopes),
                     },
                 )
         except httpx.TimeoutException as exc:
@@ -301,7 +311,7 @@ class EbaySellClient:
 
         token = payload.get("access_token")
         expires_in = payload.get("expires_in")
-        scope_text = payload.get("scope") or " ".join(REQUIRED_SELLER_SCOPES)
+        scope_text = payload.get("scope") or " ".join(self._scopes)
         if not isinstance(token, str) or not token.strip():
             raise EbaySellApiError("eBay seller OAuth response is missing an access token")
         if not isinstance(expires_in, int) or expires_in <= 0:
@@ -333,6 +343,7 @@ class EbaySellClient:
         params: dict[str, Any] | None = None,
         expected: set[int] | None = None,
         content_language: bool = False,
+        capture: dict[str, str] | None = None,
     ) -> dict[str, Any] | None:
         token = await self.user_access_token()
         headers = {
@@ -395,6 +406,8 @@ class EbaySellClient:
             # link error says why eBay refused, e.g. PUBLISH:400:25002.
             error.error_ids = error_ids
             raise error
+        if capture is not None:
+            capture["location"] = str(response.headers.get("Location") or "").strip()
         if response.status_code == 204 or not response.content:
             return None
         try:
@@ -837,6 +850,44 @@ class EbaySellClient:
             json_body={},
             expected={200, 204},
         )
+
+    async def get_store_categories(self) -> list[dict[str, Any]]:
+        """The seller's eBay shop category tree (needs the sell.stores scope)."""
+        payload = await self._request("GET", "/sell/stores/v1/store/categories")
+        rows = [] if payload is None else payload.get("storeCategories", [])
+        if rows is None:
+            return []
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise EbaySellApiError("eBay shop categories response has an invalid shape")
+        return rows
+
+    async def add_store_category(
+        self, name: str, *, parent_category_id: str | None = None,
+    ) -> str | None:
+        """Ask eBay to add one shop category. eBay does this in the background.
+
+        Returns the ID of eBay's task for the change (from the Location
+        header), or None when eBay accepted the request without naming one.
+        """
+        body: dict[str, Any] = {"categoryName": name}
+        if parent_category_id:
+            body["destinationParentCategoryId"] = parent_category_id
+        capture: dict[str, str] = {}
+        await self._request(
+            "POST", "/sell/stores/v1/store/categories",
+            json_body=body, expected={200, 201, 202, 204}, capture=capture,
+        )
+        task_id = unquote(capture.get("location", "").split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1])
+        return task_id or None
+
+    async def get_store_task(self, task_id: str) -> dict[str, Any]:
+        payload = await self._request(
+            "GET", f"/sell/stores/v1/store/tasks/{quote(task_id, safe='')}",
+        )
+        task = (payload or {}).get("task")
+        if not isinstance(task, dict):
+            raise EbaySellApiError("eBay shop task response has an invalid shape")
+        return task
 
     async def get_order(self, order_id: str) -> dict[str, Any]:
         payload = await self._request(
