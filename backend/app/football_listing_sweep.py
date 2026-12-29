@@ -819,11 +819,14 @@ async def run_once(pool, actor, settings, *, client=None, stage=None, clock=_now
     from .football_parallel_links import view_line
     lines = await stage.staged_lines([season])
     aliases, linking = aliases_enabled(), parallel_linking_enabled()
-    names = [display_line_name(line) if aliases else str(line.get("line_name") or "") for line in lines]
-    by_slug = {line["line_slug"]: view_line(line, linking=linking) for line in publishable_lines(lines)
-               if (line["season"], line["line_slug"]) not in hidden}
-    indexes = [LineIndex(by_slug[slug], names, aliases=aliases) for key_season, slug in order
-               if key_season == season and slug in by_slug]
+
+    def build_indexes() -> list[LineIndex]:
+        names = [display_line_name(line) if aliases else str(line.get("line_name") or "") for line in lines]
+        by_slug = {line["line_slug"]: view_line(line, linking=linking) for line in publishable_lines(lines)
+                   if (line["season"], line["line_slug"]) not in hidden}
+        return [LineIndex(by_slug[slug], names, aliases=aliases) for key_season, slug in order
+                if key_season == season and slug in by_slug]
+    indexes = await asyncio.to_thread(build_indexes)
     if not indexes:
         return {"status": "NOTHING_DUE", "season": season}
     lock_name = lock_name or LOCK_NAME

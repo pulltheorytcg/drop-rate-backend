@@ -1,3 +1,11 @@
+## 29 December 2026 — Football jobs no longer freeze the app; Railway waits for GitHub's checks (branch `fix/football-off-web-thread`; not merged, not deployed)
+
+- **Cause:** the football report and publish step did minutes of work on the web server's event loop, so no request was answered (up to four minutes on 29 Dec; restarts about 12 minutes apart on 24 and 29 Dec).
+- **Change:** that work runs in a worker thread (`asyncio.to_thread`). No rule, row or switch changed. On 130,200 made-up cards the longest gap fell from 61.8 s to 0.09 s.
+- **Live already (settings, not code):** the log-only dry-run report is off; Railway's pre-deploy asks GitHub whether the commit's push checks passed instead of running pytest again.
+- **Tests:** `tests/test_football_off_event_loop.py` (3; fail on the old code).
+- **Doc:** `docs/FOOTBALL_OFF_EVENT_LOOP_20261229.md`.
+
 ## 29 December 2026 — eBay shop categories and shop branding (branch `claude/sweet-heisenberg-eqrpva`; built, OFF; not merged, not deployed)
 
 - **Owner (29 Dec):** the eBay shop subscription is paid for; "make it look like a shop. Sort out the categories and where each card should go"; "we need our logo/branding on the featured shop".

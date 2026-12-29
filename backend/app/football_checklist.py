@@ -1086,8 +1086,8 @@ async def crawl(fetcher: PoliteFetcher, store, *, dry_run: bool = True,
                 if _budget_left(fetcher) is not None and _budget_left(fetcher) < len(refs):
                     raise _Stop("DAILY_REQUEST_CEILING")
                 await _crawl_line(fetcher, store, line, raw_season, refs, report)
-            problem, left_out = validate_season(await store.staged_lines([season]), list(lines),
-                                                unreadable=unreadable)
+            problem, left_out = await asyncio.to_thread(validate_season, await store.staged_lines([season]),
+                                                        list(lines), unreadable=unreadable)
             report.lines_left_out.extend({"season": season, **item} for item in left_out)
             if problem is not None:
                 await store.mark_season(season, "STAGING", note=problem[:200])
@@ -1257,8 +1257,8 @@ async def restage_reclassified(store, lines: list[dict]) -> dict[tuple[str, str]
     not only the published rows.
     """
     changed = {}
-    for line in lines:
-        new = reclassify_staged_line(line)
+    restaged = await asyncio.to_thread(lambda: [reclassify_staged_line(line) for line in lines])
+    for line, new in zip(lines, restaged):
         if new is line:
             continue
         await store.put_line(line_stage_from_json(new), parser_revision=PARSER_REVISION,
@@ -1281,7 +1281,7 @@ async def recheck_staging_seasons(store) -> list[str]:
             continue
         if any((season, slug) not in finished for slug in slugs):
             continue  # still being crawled: never publish half a season
-        problem, left_out = validate_season(await store.staged_lines([season]), slugs)
+        problem, left_out = await asyncio.to_thread(validate_season, await store.staged_lines([season]), slugs)
         if problem is None:
             await store.mark_season(season, "COMPLETE", note=_season_note(left_out))
             completed.append(season)
@@ -1335,6 +1335,11 @@ def _publication_inputs(staged: list[dict], hidden) -> tuple[list[dict], list[di
     return lines, left_out, hidden_out
 
 
+def _lines_digest(lines: Iterable[dict]) -> str:
+    return hashlib.sha256("\n".join(sorted(
+        json.dumps(line, sort_keys=True, ensure_ascii=False) for line in lines)).encode()).hexdigest()
+
+
 async def publish_staged(pool, actor, *, store=None, object_store=None) -> dict:
     """Publish every COMPLETE/PUBLISHED season as the football partition, newest first.
 
@@ -1365,7 +1370,7 @@ async def publish_staged(pool, actor, *, store=None, object_store=None) -> dict:
     staged = await store.staged_lines(ready)
     restaged = await restage_reclassified(store, staged)
     staged = [restaged.get((line["season"], line["line_slug"]), line) for line in staged]
-    lines, left_out, hidden_out = _publication_inputs(staged, hidden)
+    lines, left_out, hidden_out = await asyncio.to_thread(_publication_inputs, staged, hidden)
     by_season: dict[str, list[dict]] = {}
     for line in lines:
         by_season.setdefault(line["season"], []).append(line)
@@ -1379,9 +1384,9 @@ async def publish_staged(pool, actor, *, store=None, object_store=None) -> dict:
     byte_limit = min(codec.MAX_RAW_BYTES, service.MAX_ACTIVE_RAW_BYTES - other_bytes)
     rejected: list[dict] = []
     held_back = {s for s, v in state.items() if v["status"] == "OVER_BUDGET"}
-    included, held, records = plan_publication(by_season, row_limit=min(ROW_TARGET, codec.MAX_ROWS),
-                                               byte_limit=byte_limit, rejected=rejected, linking=linking,
-                                               held_back=held_back, reentry=reentry)
+    included, held, records = await asyncio.to_thread(
+        plan_publication, by_season, row_limit=min(ROW_TARGET, codec.MAX_ROWS), byte_limit=byte_limit,
+        rejected=rejected, linking=linking, held_back=held_back, reentry=reentry)
     for season in held:
         await store.mark_season(season, "OVER_BUDGET", note="does not fit the catalogue limits"
                                 if season not in held_back or reentry else
@@ -1390,9 +1395,7 @@ async def publish_staged(pool, actor, *, store=None, object_store=None) -> dict:
         return {"status": "NOTHING_FITS", "held": held, "lines_left_out": left_out[:100],
                 "cards_left_out": len(rejected)}
     descriptor = source_descriptor(PROVIDER)
-    digest = hashlib.sha256("\n".join(sorted(
-        json.dumps(line, sort_keys=True, ensure_ascii=False) for line in lines
-        if line["season"] in included)).encode()).hexdigest()
+    digest = await asyncio.to_thread(_lines_digest, [line for line in lines if line["season"] in included])
     modes = publication_modes(linking=linking, hidden=list(hidden))
     revision = f"{PARSER_REVISION}{modes};seasons={','.join(included)};sha256:{digest}"
     bundle = await asyncio.to_thread(codec.prepare_catalogue, records, provider=PROVIDER,
@@ -1428,7 +1431,7 @@ async def publish_staged(pool, actor, *, store=None, object_store=None) -> dict:
             if line["season"] not in included:
                 continue
             try:
-                new = stored_line(line)
+                new = await asyncio.to_thread(stored_line, line)
                 if new is not line:
                     await store.put_line(line_stage_from_json(new), parser_revision=PARSER_REVISION,
                                          fetched_at=datetime.now(timezone.utc))
@@ -1462,12 +1465,20 @@ async def dry_run_report(store, *, other_bytes: int, hidden: dict | None = None,
     today's rows with the rows after linking; then the season plan today vs with linking, with
     held seasons kept held, and which held seasons WOULD re-enter if HELD_REENTRY_FLAG were on.
     """
-    from . import r2_first_catalogue as codec, r2_first_service as service
-    from .football_parallel_links import line_report
     state = await store.seasons_state()
     ready = [s for s, v in state.items() if v["status"] in {"COMPLETE", "PUBLISHED", "OVER_BUDGET"}]
+    staged = await store.staged_lines(ready)
+    return await asyncio.to_thread(_dry_run_result, state, staged, other_bytes=other_bytes,
+                                   hidden=hidden, linking=linking)
+
+
+def _dry_run_result(state: dict, staged: list[dict], *, other_bytes: int, hidden: dict | None,
+                    linking: bool) -> dict:
+    """dry_run_report's sums: minutes of pure Python on the full library, so never on the event loop."""
+    from . import r2_first_catalogue as codec, r2_first_service as service
+    from .football_parallel_links import line_report
     # The older rule's restage, applied in memory only (publishing would store it).
-    staged = [reclassify_staged_line(line) for line in await store.staged_lines(ready)]
+    staged = [reclassify_staged_line(line) for line in staged]
     hidden = hidden or {}
     current_lines, _, _ = _publication_inputs(staged, {})
     new_lines, left_out, hidden_out = _publication_inputs(staged, hidden)
@@ -1509,6 +1520,9 @@ async def dry_run_report(store, *, other_bytes: int, hidden: dict | None = None,
 
 
 # --------------------------------------------------------------------------- background job
+# This job runs inside the web server. Anything that walks the whole library must go through
+# asyncio.to_thread: on 24 and 29 Dec 2026 the dry-run report ran on the event loop, so every
+# request waited for up to four minutes (tests/test_football_off_event_loop.py).
 
 JOB_LOCK = 847220131
 DAILY_REQUESTS_ENV = "TCG_FOOTBALL_CHECKLIST_DAILY_REQUESTS"
@@ -1736,6 +1750,14 @@ async def _other_bytes(pool, actor) -> int:
             """, PROVIDER, SYSTEM_CODE, LANGUAGE) or 0)
 
 
+def _dry_run_digest(state: dict, staged: list[dict], active: Iterable[tuple[str, str]]) -> str:
+    # Line by line: one json.dumps of the whole library holds the interpreter lock throughout.
+    digest = hashlib.sha256()
+    for part in (state, sorted(f"{s}/{l}" for s, l in active), *staged):
+        digest.update(json.dumps(part, sort_keys=True, default=str, ensure_ascii=False).encode() + b"\n")
+    return digest.hexdigest()
+
+
 async def log_dry_run_job(pool, actor, store, *, force: bool = False) -> dict:
     """Log the parallel-linking and line-hides dry runs (TCG_FOOTBALL_CHECKLIST_DRY_RUN_LOG_ENABLED).
 
@@ -1753,14 +1775,12 @@ async def log_dry_run_job(pool, actor, store, *, force: bool = False) -> dict:
             active = await store.hidden_lines() if hasattr(store, "hidden_lines") else {}
         except hides.MigrationMissing:
             active = {}
-        digest = hashlib.sha256(json.dumps(
-            [state, staged, sorted(f"{s}/{l}" for s, l in active)], sort_keys=True, default=str,
-            ensure_ascii=False).encode()).hexdigest()
+        digest = await asyncio.to_thread(_dry_run_digest, state, staged, active)
         if digest == _DRY_RUN_SEEN["digest"] and not force:
             return {"status": "UNCHANGED"}
         report = await dry_run_report(reader, other_bytes=await _other_bytes(pool, actor), hidden=active,
                                       linking=True)
-        plan = hides.dry_run(staged, state, active.keys())
+        plan = await asyncio.to_thread(hides.dry_run, staged, state, active.keys())
         totals = report["published_seasons_totals"]
         log.warning("%s", _bounded("FOOTBALL_CHECKLIST_DRY_RUN_TOTALS " + json.dumps({
             "rows_before": totals["rows_before"], "rows_after": totals["rows_after"],
@@ -1782,7 +1802,8 @@ async def log_dry_run_job(pool, actor, store, *, force: bool = False) -> dict:
                 f"distinct={item['distinct_cards']} pages_linked={item['parallel_pages_attached']} "
                 f"duplicates={item['duplicate_pages_collapsed']} kept_unsure={item['rows_kept_unsure']}"))
         published = set(report["today"]["seasons"])
-        sample = linked_pages_sample([line for line in staged if line.get("season") in published])
+        sample = await asyncio.to_thread(
+            linked_pages_sample, [line for line in staged if line.get("season") in published])
         for item in sample:
             log.warning("%s", _bounded(
                 f"FOOTBALL_CHECKLIST_DRY_RUN_LINK season={item['season']} slug={item['line_slug']} "
@@ -1822,7 +1843,7 @@ async def apply_line_hides_job(pool, actor, store) -> dict:
             except hides.MigrationMissing:
                 log.error("FOOTBALL_LINE_HIDES_APPLY_SKIPPED reason=MIGRATION_MISSING")
                 return {"status": "MIGRATION_MISSING"}
-            plan = hides.dry_run(staged, state, current.keys())
+            plan = await asyncio.to_thread(hides.dry_run, staged, state, current.keys())
             async with connection.transaction():
                 result = await hides.apply(connection, plan, confirm=hides.CONFIRM_WORD)
         written = result["written"]

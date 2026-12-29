@@ -373,7 +373,7 @@ async def line_hides_dry_run(request: Request, user: Annotated[AuthenticatedUser
         state = await reader.seasons_state()
         lines = await reader.staged_lines(sorted(state))
         current = await _hides_or_none(connection)
-    plan = hides.dry_run(lines, state, (current or {}).keys())
+    plan = await asyncio.to_thread(hides.dry_run, lines, state, (current or {}).keys())
     return jsonable_encoder({**plan, "writes": "NONE", "migration_applied": current is not None,
                              "confirm_word": hides.CONFIRM_WORD, "switch": hides.FLAG,
                              "switch_enabled": hides.enabled()})
@@ -398,7 +398,7 @@ async def line_hides_apply(request: Request, user: Annotated[AuthenticatedUser, 
             current = await hides.active(connection)
         except hides.MigrationMissing:
             raise HTTPException(409, "Migration 20261220130000 is not applied") from None
-        plan = hides.dry_run(lines, state, current.keys())
+        plan = await asyncio.to_thread(hides.dry_run, lines, state, current.keys())
         async with connection.transaction():
             result = await hides.apply(connection, plan, confirm=confirm)
     return jsonable_encoder({**result, "planned_lines": plan["lines"], "planned_rows": plan["rows"]})
