@@ -1,11 +1,11 @@
-## 30 December 2026 — Shopify theme: question-and-answer blocks on card and set price pages (saved in the live theme, NOT published; no backend change)
+## 30 December 2026 — Shopify theme: question-and-answer blocks on card and set price pages (published 30 Dec; no backend change)
 
 - **Why:** niche research (30 Dec) found Google's AI answers cite pages that answer the buyer's question in plain text, per exact printing, in pounds. Card and set pages had no questions and no FAQ data.
-- **Built (theme `206863499611`, saved as version `e7c07c5b`, waiting to be published):** snippets `dr-page-faq`, `dr-card-faq`, `dr-set-faq`, rendered by `sections/dr-card-page.liquid` (end of page) and `sections/dr-set-page.liquid` (above the full card list). Visible questions plus `FAQPage` data. Card: worth in the UK, where to buy, which set. Set: most valuable card, how many cards, release date, where to buy singles.
+- **Built (theme `206863499611`, published 30 Dec after merging in a change made to `snippets/dr-product-structured-data.liquid` outside this session):** snippets `dr-page-faq`, `dr-card-faq`, `dr-set-faq`, rendered by `sections/dr-card-page.liquid` (end of page) and `sections/dr-set-page.liquid` (above the full card list). Visible questions plus `FAQPage` data. Card: worth in the UK, where to buy, which set. Set: most valuable card, how many cards, release date, where to buy singles.
 - **Rules:** every answer is filled from that page's own fields and live stock. No price field means no price question. No price source and no price date (owner decision 19 Dec).
 - **Looked at:** preview of one One Piece card page (phone) and one set page (desktop). Not validated with Google's rich results test.
 - **Found, not changed:** the live card page prints "checked <date>" beside the price and the set page names eBay and Cardmarket as sources, against the 19 Dec owner decision; the 19 Dec entry left this unchecked. The set intro reads "a English set". Product tiles under a One Piece card page show SAMPLE-marked pictures.
-- **Not done:** not published (needs the owner's yes). Research, competitor study and backend audit are in the session, not in `docs/`.
+- **Checked live after publish:** one card page and one set page return the block and `FAQPage` data with 3 questions each. **Not done:** Research, competitor study and backend audit are in the session, not in `docs/`.
 
 ## 30 December 2026 — Card pages: price movement over 30 and 90 days (branch `claude/charming-hamilton-8ccwyv`; built, OFF; not merged, not deployed; no migration)
 
