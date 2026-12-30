@@ -127,6 +127,7 @@ function renderFounderOrders(items) {
         item.post_overdue ? "orders-problem" : "muted",
       ));
     }
+    if (item.untracked_postage) sold.append(ordersLine("Untracked: 2nd Class Large Letter stamp, no label", "muted"));
     if (item.who_posts === "DROP_RATE") sold.append(ordersLine("Drop Rate posts this card", "muted"));
     if (item.channel === "EBAY") sold.append(ordersLine("Sold on eBay", "muted"));
     if (item.sales_channel === "WHATNOT") {
@@ -212,7 +213,8 @@ function askTracking(optional, item) {
 }
 
 function founderMarkPosted(item, button) {
-  const tracking = askTracking(true, item);
+  // Untracked postage has no number, so nothing is asked.
+  const tracking = item.untracked_postage ? "" : askTracking(true, item);
   if (tracking === null) return;
   founderOrdersPost(`/api/v1/fulfilment/admin/${item.order_item_id}/posted`,
     tracking ? {tracking_number: tracking} : {}, button, `${item.inventory_code || "Card"} marked as posted.`);

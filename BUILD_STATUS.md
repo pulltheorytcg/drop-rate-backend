@@ -1,3 +1,17 @@
+## 30 December 2026 — Untracked 2nd Class postage for small UK orders (branch `claude/charming-hamilton-8ccwyv`; built, OFF; not merged, not deployed; no migration)
+
+- **Why:** the owner approved a cheaper UK option at checkout for orders under £10: "Royal Mail 2nd Class Large Letter, untracked (2 to 3 working days)", £1.55. Until now the backend would still buy a tracked label for such an order and tell the seller to post tracked.
+- **Switch:** `TCG_UNTRACKED_POSTAGE_ENABLED` (default off). With it off nothing new is read and responses are the same as before.
+- **When it applies (`posting_rules.buyer_chose_untracked`), all of:** the order's only shipping line, stored from the paid-order webhook in `tcg.shopify_delivery_accounts`, has exactly the title above; its evidence is verified; the destination is `GB`; goods after discounts, without postage, are under £10; the cards add up to that total and none sold for over £75. Anything else, or a failed read, means tracked or Special Delivery as before.
+- **How it is read (`untracked_postage.py`):** that table is private to platform admins, so the read runs as the configured system admin (`TCG_CATALOGUE_MAINTENANCE_ACTOR_USER_ID`; unset means tracked) and returns only a yes or no per card.
+- **What changes for those orders:** Get label is refused and nothing is bought; the seller and founder screens name the service and say there is no tracking number; Mark as posted works without a number and records the service on the posting record. Delivery is still assumed 5 days after posting.
+- **Tracked orders are unchanged:** Mark as posted without a number is recorded as before, never as untracked, including when the evidence read fails.
+- **No migration:** the only database limit on the service is on `tcg.shipping_label_purchases`, the label purchase journal. No row is ever written there for untracked post, so the limit stays as a second guard against buying one.
+- **Money (no maths changed):** the £1.55 stays with the platform and the seller's postage cost is still confirmed as £0 ("Drop Rate pays"), but here the seller buys the stamp. **Owner decision needed:** who pays for the stamp.
+- **Tests:** `tests/test_untracked_postage.py`. The evidence read was also run once on a throwaway local PostgreSQL 16 after two paid-order webhooks (as the database owner, so row-level security was not exercised).
+- **Before switching on:** name the Shopify rate exactly as above, turn this switch on first and the rate second. The app does not mark the order fulfilled in Shopify, so the buyer gets no dispatch email unless someone does that in Shopify admin.
+- **Not done:** not merged, not deployed, migration not applied (none needed), switch off, Shopify rate off, shipping policy not yet updated.
+
 ## 30 December 2026 — Wanted list: may count Google showings of a card's price page (branch `claude/charming-hamilton-8ccwyv`; built, OFF; not merged, not deployed; migration not applied)
 
 - **What:** `card_demand.py` can add one more signal to a card's demand score: how many times Google showed that card's price page in the last 30 days (page totals from `tcg.search_console_rows`; no search terms are read). Only cards we do not hold gain from it. Each showing counts half a page view, capped at 10 points, so it can never outweigh two buyers pressing "Want this card".

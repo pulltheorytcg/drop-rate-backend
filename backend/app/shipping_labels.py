@@ -82,6 +82,7 @@ from .shopify_shipping_labels import (
     read_fulfilment_label_gid,
     read_shopify_label,
 )
+from .untracked_postage import untracked_order_items, untracked_postage_enabled
 
 log = logging.getLogger(__name__)
 
@@ -207,6 +208,9 @@ REASONS: dict[str, tuple[str, str]] = {
     "CARD_NOT_SOLD": ("This card is not recorded as sold.", "Contact Drop Rate."),
     "ORDER_NOT_LINKED": ("This sale is not linked to its Shopify order yet.", "Drop Rate will check it."),
     "ALREADY_POSTED": ("This card is already recorded as posted.", "Nothing more to do."),
+    "UNTRACKED_POSTAGE": ("The buyer chose untracked postage, so there is no label for this order.",
+                          "Use a Royal Mail 2nd Class Large Letter stamp, post the card, then tap Mark as posted. "
+                          "There is no tracking number to enter."),
     "DROP_RATE_POSTS": ("Drop Rate posts this card for you.", "Nothing to do here."),
     "ADDRESS_MISSING": ("We need the address you post from. It goes on the label as the return address.",
                         "Add your posting address, then tap Get label."),
@@ -419,6 +423,8 @@ def buyer_method_matches(service: str, fulfilment_order: Any, fulfilment_order_g
     if not isinstance(method, dict) or method.get("methodType") != "SHIPPING":
         return False
     name = " ".join(str(method.get("presentedName") or "").lower().split())
+    if untracked_postage_enabled() and "untracked" in name:
+        return False  # "untracked" contains "tracked": never buy a tracked label on it
     words = _BUYER_METHOD_WORDS.get(service)
     if not words or not all(word in name for word in words):
         return False
@@ -847,6 +853,24 @@ async def _load_parcel(connection: asyncpg.Connection, access: Mapping[str, Any]
     return parcel
 
 
+def _no_label_if_untracked(parcel: dict[str, Any], untracked: set[UUID], order_item_id: UUID) -> None:
+    """Refuse a label the buyer's untracked option does not need. Other refusals keep their own reason."""
+
+    if order_item_id in untracked and parcel["problem"] in (None, "ADDRESS_MISSING"):
+        parcel["problem"] = "UNTRACKED_POSTAGE"
+
+
+def drop_unbought_states(states: dict[UUID, dict[str, Any]], untracked: set[UUID]) -> set[UUID]:
+    """Remove "Get label" states for untracked cards; return those whose label is bought or in progress."""
+
+    live = {item_id for item_id in untracked if item_id in states
+            and (states[item_id]["state"] in ("GETTING", "PRINT")
+                 or (states[item_id].get("reason") or {}).get("code") == "UNCLEAR")}
+    for item_id in untracked - live:
+        states.pop(item_id, None)
+    return live
+
+
 async def _profiles(connection: asyncpg.Connection, owner_ids: list[UUID]) -> dict[str, dict[str, Any]]:
     rows = await connection.fetch(
         """select owner_id,profile_key,weight_value,weight_unit,active,package_length_mm,package_width_mm,
@@ -1174,11 +1198,14 @@ async def get_label(pool: Any, user_id: UUID, request_id: str, order_item_id: UU
         raise _refuse("LABELS_OFF")
     settings = label_settings()
     order_reference = ""
+    # Default OFF: reads nothing. Its own connection, so before the one below.
+    untracked = await untracked_order_items(pool, request_id, [order_item_id])
     try:
         async with user_connection(pool, user_id, request_id) as connection:
             access = await current_access_context(connection)
             admin = _is_admin(access)
             parcel = await _load_parcel(connection, access, order_item_id)
+            _no_label_if_untracked(parcel, untracked, order_item_id)
             order_reference = str(parcel["line"]["source_reference"])
             latest = parcel["latest"]
             if latest is None or latest["status"] not in LIVE_STATUSES:
@@ -1314,9 +1341,11 @@ async def label_status(pool: Any, user_id: UUID, request_id: str, order_item_id:
 
     if not labels_enabled():
         raise _refuse("LABELS_OFF")
+    untracked = await untracked_order_items(pool, request_id, [order_item_id])
     async with user_connection(pool, user_id, request_id) as connection:
         access = await current_access_context(connection)
         parcel = await _load_parcel(connection, access, order_item_id)
+    _no_label_if_untracked(parcel, untracked, order_item_id)
     latest = parcel["latest"]
     if latest is not None and latest["status"] in ("RESERVED", "SUBMITTED", "UNKNOWN"):
         latest = await _advance(pool, user_id, _is_admin(access), request_id, latest, client)

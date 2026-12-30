@@ -207,7 +207,7 @@ def _dashboard_html() -> str:
         '<script src="/assets/inventory-intake.js" defer></script>',
         '<script src="/assets/inventory-imports.js" defer></script>',
         '<script src="/assets/founder-finance.js?v=channel-fees-20261202" defer></script>',
-        '<script src="/assets/founder-orders.js?v=20261209a" defer></script>',
+        '<script src="/assets/founder-orders.js?v=20261230a" defer></script>',
         '<script src="/assets/founder-labels.js?v=1" defer></script>',
         '<script src="/assets/dashboard-shell.js?v=orders-20261129" defer></script>',
         '<script src="/assets/seller-invites.js" defer></script>',

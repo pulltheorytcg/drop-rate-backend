@@ -32,11 +32,14 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from .access_control import current_access_context, require_platform_admin
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
-from .posting_rules import ASSUMED_DELIVERY_DAYS, CARRIER_PROBLEM_STATUSES, may_assume_delivered
+from .posting_rules import (
+    ASSUMED_DELIVERY_DAYS, CARRIER_PROBLEM_STATUSES, SERVICE_LABELS, UNTRACKED, may_assume_delivered,
+)
 from .shopify_pipeline import flag_order_for_founder
 from .settings import get_settings
 from .shopify_client import ShopifyAdminClient, ShopifyApiError
 from .shopify_shipping_labels import canonical_shopify_line_gid, canonical_shopify_order_gid
+from .untracked_postage import untracked_order_items, untracked_postage_enabled
 
 log = logging.getLogger(__name__)
 
@@ -291,6 +294,12 @@ async def record_posted(pool: Any, user_id: UUID, request_id: str, order_item_id
     carrier = payload.carrier or ((remote or {}).get("carrier") if payload.tracking_number is None else None)
     url = (remote or {}).get("tracking_url") if payload.tracking_number is None else None
     fulfilment_gid = (remote or {}).get("shopify_fulfillment_gid")
+    if untracked_postage_enabled() and row["source"] == "SHOPIFY" and tracking is None \
+            and not row["already_posted"]:
+        # No number, and the buyer verifiably chose the untracked option (owner decision 30 Dec 2026):
+        # record the service so the order reads as untracked. Any other order is recorded as before.
+        if order_item_id in await untracked_order_items(pool, request_id, [order_item_id]):
+            carrier = SERVICE_LABELS[UNTRACKED]
 
     async with user_connection(pool, user_id, request_id) as connection:
         created = await connection.fetchrow(

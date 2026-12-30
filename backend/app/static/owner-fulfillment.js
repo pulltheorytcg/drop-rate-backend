@@ -164,7 +164,8 @@
             + (entry.postage_service_label ? ` · ${entry.postage_service_label}` : "")));
       }
       box.append(tag("p", "owner-dispatch-posting-help",
-        "Drop Rate emails you the postage label. Post the card, then tell us here."));
+        entry.untracked_postage && entry.posting_instruction ? entry.posting_instruction
+          : "Drop Rate emails you the postage label. Post the card, then tell us here."));
     }
     if (entry.can_mark_posted || entry.can_add_tracking) {
       const form = document.createElement("form");
@@ -178,6 +179,8 @@
       input.setAttribute("aria-label", "Tracking number");
       // An eBay label already carries its tracking number.
       if (entry.channel === "EBAY" && entry.label?.state === "READY") input.hidden = true;
+      // The buyer chose untracked postage (decided server side): there is no number to enter.
+      if (entry.untracked_postage) input.hidden = true;
       const submit = tag("button", "owner-dispatch-mark-posted",
         entry.can_mark_posted ? "Mark as posted" : "Add tracking");
       submit.type = "submit";
@@ -234,7 +237,7 @@
       text += ` · expected ${day(entry.estimated_delivery_at)}`;
     }
     box.append(tag("p", delivery.problem ? "owner-dispatch-delivery is-problem" : "owner-dispatch-delivery", text));
-    if (delivery.problem && delivery.detail) {
+    if ((delivery.problem || (entry.untracked_postage && !posting.delivered_at)) && delivery.detail) {
       box.append(tag("p", "owner-dispatch-posting-help", delivery.detail));
     }
     const events = Array.isArray(entry.timeline) ? entry.timeline : [];
