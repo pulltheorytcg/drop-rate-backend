@@ -24,7 +24,8 @@ from fastapi.encoders import jsonable_encoder
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
 from .funds_release import RELEASE_AFTER_DAYS
-from .posting_rules import CARRIER_PROBLEM_STATUSES, post_by
+from .posting_rules import CARRIER_PROBLEM_STATUSES, UNTRACKED_INSTRUCTION, is_untracked_post, post_by
+from .untracked_postage import untracked_order_items
 
 admin_router = APIRouter(prefix="/api/v1/fulfilment/admin", tags=["founder-fulfilment"])
 
@@ -74,6 +75,10 @@ def delivery_stage(row: Mapping[str, Any]) -> dict[str, Any]:
         return {"stage": "OUT_FOR_DELIVERY", "label": "Out for delivery", "detail": None, "problem": False}
     if carrier_status in {"IN_TRANSIT", "PICKED_UP"}:
         return {"stage": "IN_TRANSIT", "label": "In transit", "detail": None, "problem": False}
+    if is_untracked_post(row):
+        return {"stage": "POSTED", "label": "Posted", "problem": False,
+                "detail": "Untracked post, so there are no delivery updates. "
+                          "It counts as delivered 5 days after posting."}
     detail = None if row.get("tracking_number") else "Tracking will appear when the label is scanned."
     return {"stage": "POSTED", "label": "Posted", "detail": detail, "problem": False}
 
@@ -194,6 +199,7 @@ def admin_order_row(record: Mapping[str, Any], events: list[Mapping[str, Any]] |
     deadline = post_by(placed_at) if isinstance(placed_at, datetime) else None
     posted = record.get("posted_at") is not None
     open_order = str(record.get("order_status") or "").upper() in {"PAID", "PARTIALLY_REFUNDED"}
+    untracked = is_untracked_post(record)
     return {
         "order_item_id": record["order_item_id"],
         "owner_id": record["owner_id"],
@@ -225,9 +231,10 @@ def admin_order_row(record: Mapping[str, Any], events: list[Mapping[str, Any]] |
         "can_record_whatnot_fee": bool(open_order and record.get("sales_channel") == "WHATNOT"
                                        and not record.get("fees_reconciled")),
         "can_mark_posted": open_order and not posted,
-        "can_add_tracking": open_order and posted and not record.get("tracking_number"),
+        "can_add_tracking": open_order and posted and not record.get("tracking_number") and not untracked,
         "can_mark_delivered": open_order and posted and not record.get("delivered_at"),
         **status,
+        **({"untracked_postage": True, "posting_instruction": UNTRACKED_INSTRUCTION} if untracked else {}),
     }
 
 
@@ -248,6 +255,10 @@ async def founder_orders(
         # eBay sales: the uploaded postage label (order_labels.py).
         from .order_labels import label_view, labels_for_rows
         labels_ready, labels = await labels_for_rows(connection, rows)
+    # Buyer chose untracked postage (default OFF: reads nothing and marks nothing).
+    untracked = await untracked_order_items(request.app.state.db_pool, request.state.request_id,
+                                            [r["order_item_id"] for r in rows if r["source"] == "SHOPIFY"])
+    rows = [{**dict(r), "untracked_postage": True} if r["order_item_id"] in untracked else r for r in rows]
     now = datetime.now(timezone.utc)
     return jsonable_encoder({
         "view": view, "limit": limit, "offset": offset,

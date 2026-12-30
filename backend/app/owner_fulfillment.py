@@ -18,7 +18,9 @@ from datetime import datetime, timezone
 from .access_control import current_access_context
 from .order_labels import label_view, labels_for_rows
 from .order_status import card_status, tracking_events
-from .posting_rules import SERVICE_LABELS, post_by, required_service
+from .posting_rules import (
+    SERVICE_LABELS, UNTRACKED, UNTRACKED_INSTRUCTION, is_untracked_post, post_by, required_service,
+)
 from .auth import AuthenticatedUser, require_user
 from .db import user_connection
 from .settings import get_settings
@@ -29,7 +31,8 @@ from .seller_shipping_charges import (
 )
 from .shopify_client import ShopifyAdminClient, ShopifyApiError
 from .shopify_packing_slip import PackingSlipNotReady, build_shopify_owner_packing_slip
-from .shipping_labels import labels_enabled, to_ship_label_states
+from .shipping_labels import drop_unbought_states, labels_enabled, to_ship_label_states
+from .untracked_postage import untracked_order_items
 from .shopify_shipping_labels import (
     ORDER_SHIPPING_QUERY, canonical_shopify_order_gid,
     canonical_shopify_line_gid, ensure_label_api_version,
@@ -111,11 +114,13 @@ def posting_state(row: Mapping[str, Any]) -> dict[str, Any]:
     )
     placed_at = row.get("placed_at")
     deadline = post_by(placed_at) if isinstance(placed_at, datetime) else None
-    service = required_service(row.get("net_sale_minor"))
+    untracked = is_untracked_post(row)
+    service = UNTRACKED if untracked else required_service(row.get("net_sale_minor"))
     return {
         "who_posts": who_posts,
         # Owner decision 29 Nov 2026: post within 2 working days; tracked
-        # always; Special Delivery for cards over £75.
+        # always; Special Delivery for cards over £75. Owner decision 30 Dec
+        # 2026: untracked only when the buyer chose it (untracked_postage.py).
         "post_by": deadline,
         "post_overdue": bool(deadline and not posted and sold_line
                              and datetime.now(timezone.utc).date() > deadline),
@@ -129,7 +134,8 @@ def posting_state(row: Mapping[str, Any]) -> dict[str, Any]:
             "delivered_at": row.get("delivered_at"),
         },
         "can_mark_posted": sold_line and not posted and who_posts == "SELF",
-        "can_add_tracking": posted and not row.get("tracking_number") and who_posts == "SELF",
+        "can_add_tracking": posted and not row.get("tracking_number") and who_posts == "SELF" and not untracked,
+        **({"untracked_postage": True, "posting_instruction": UNTRACKED_INSTRUCTION} if untracked else {}),
     }
 
 
@@ -227,10 +233,18 @@ async def owner_to_ship(
             ])
             if labels_enabled() else None
         )
+    # Buyer chose untracked postage (default OFF: reads nothing and marks nothing).
+    untracked = await untracked_order_items(request.app.state.db_pool, request.state.request_id, [
+        row["order_item_id"] for row in rows if str(row.get("source") or "").upper() == "SHOPIFY"])
+    if untracked and label_states is not None:
+        # No label is offered for these. One already bought is still shown, and is then the route.
+        untracked -= drop_unbought_states(label_states, untracked)
 
     items: list[dict[str, Any]] = []
     for row in rows:
         record = dict(row)
+        if record["order_item_id"] in untracked:
+            record["untracked_postage"] = True
         review = evaluate_dispatch_review(record)
         posting = posting_state(record)
         items.append({
