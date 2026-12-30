@@ -31,7 +31,8 @@ Rules (CLAUDE.md §2, §11):
 * Nothing here runs automatically or on a schedule. No route changes price,
   stock or publication. Only the Plan 30 listing re-sync (12 Dec 2026)
   changes title, description and handle (Shopify keeps a redirect from the
-  old address); copy-groups/refresh rewrites only ``drop_rate.copy_handles``.
+  old address), and with ``scope=description`` (30 Dec 2026) the description
+  only; copy-groups/refresh rewrites only ``drop_rate.copy_handles``.
 """
 from __future__ import annotations
 
@@ -45,7 +46,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from .access_control import require_platform_admin, require_platform_admin_request
 from .auth import AuthenticatedUser, require_user
@@ -59,7 +60,7 @@ from .shopify_google_channel import (
     SAMPLE_WATERMARK_PICTURE,
     google_withhold_reason,
 )
-from .shopify_seo_resync import CANDIDATES_SQL, LISTING, SEO, group_products, resync_seo_text
+from .shopify_seo_resync import CANDIDATES_SQL, DESCRIPTION, LISTING, SEO, group_products, resync_seo_text
 
 log = logging.getLogger(__name__)
 
@@ -70,6 +71,7 @@ router = APIRouter(
 )
 
 SEO_CONFIRMATION = "RESYNC_SEO_TEXT"
+LISTING_CONFIRMATIONS = {LISTING: "RESYNC_LISTING_TEXT", DESCRIPTION: "RESYNC_LISTING_DESCRIPTION"}
 IMAGES_CONFIRMATION = "ENLARGE_SMALL_IMAGES"
 SEO_MAX_PER_CALL = 50
 LISTING_MAX_PER_CALL = 25  # each write also renames the address
@@ -137,7 +139,7 @@ def _not_reached_tail(results: list[dict[str, Any]], after: str | None) -> tuple
 
 def _seo_row(row: Mapping[str, Any]) -> dict[str, Any]:
     keep = ("product_gid", "inventory_codes", "pooled", "status", "reason", "before", "after", "fields",
-            "read_back", "retryable", "status_code", "write_sent", "audit_recorded")
+            "read_back", "facts_change", "retryable", "status_code", "write_sent", "audit_recorded")
     return {key: row[key] for key in keep if key in row}
 
 
@@ -188,10 +190,14 @@ async def listing_resync_report(
     user: Annotated[AuthenticatedUser, Depends(require_user)],
     limit: int = Query(default=20, ge=1, le=SEO_MAX_PER_CALL),
     after: str | None = Query(default=None, max_length=200),
+    scope: Literal["listing", "description"] = Query(default=LISTING),
 ) -> dict:
-    """Plan 30 dry run: new heading, description, SEO text, address and Google condition. Writes nothing."""
+    """Plan 30 dry run: new heading, description, SEO text, address and Google condition. Writes nothing.
 
-    return await _resync_report(request, user, limit=limit, after=after, scope=LISTING)
+    ``scope=description``: the description only, with the closing text before and after.
+    """
+
+    return await _resync_report(request, user, limit=limit, after=after, scope=scope)
 
 
 class SeoResyncApply(BaseModel):
@@ -210,13 +216,16 @@ async def _resync_apply(request: Request, user: AuthenticatedUser, wanted_ids: l
             "message": "These are not published Drop Rate Shopify listings; nothing was changed.",
             "product_ids": unknown})
     listing = scope == LISTING
-    done_action, unverified_action = (
-        ("SHOPIFY_LISTING_TEXT_RESYNCED", "SHOPIFY_LISTING_TEXT_RESYNC_UNVERIFIED") if listing
-        else ("SHOPIFY_SEO_TEXT_RESYNCED", "SHOPIFY_SEO_TEXT_RESYNC_UNVERIFIED"))
-    field = "listing" if listing else "seo"
-    notes = ("Title, description, SEO text, address (old address redirected) and Google condition "
-             "(founder route, Plan 30 listing re-sync)." if listing
-             else "SEO title/description only (founder route, shopify_seo_resync).")
+    action_stem, notes = {
+        LISTING: ("SHOPIFY_LISTING_TEXT",
+                  "Title, description, SEO text, address (old address redirected) and Google condition "
+                  "(founder route, Plan 30 listing re-sync)."),
+        DESCRIPTION: ("SHOPIFY_LISTING_DESCRIPTION",
+                      "Product description only (founder route, listing re-sync, scope description)."),
+        SEO: ("SHOPIFY_SEO_TEXT", "SEO title/description only (founder route, shopify_seo_resync)."),
+    }[scope]
+    done_action, unverified_action = f"{action_stem}_RESYNCED", f"{action_stem}_RESYNC_UNVERIFIED"
+    field = scope
 
     async def on_written(product: Mapping[str, Any], result: dict[str, Any]) -> None:
         action = done_action if result["status"] == "UPDATED" else unverified_action
@@ -279,8 +288,15 @@ async def seo_resync_apply(
 
 
 class ListingResyncApply(BaseModel):
-    confirm: Literal["RESYNC_LISTING_TEXT"]
+    scope: Literal["listing", "description"] = LISTING
+    confirm: Literal["RESYNC_LISTING_TEXT", "RESYNC_LISTING_DESCRIPTION"]
     product_ids: list[ProductGid] = Field(min_length=1, max_length=LISTING_MAX_PER_CALL)
+
+    @model_validator(mode="after")
+    def confirm_names_the_scope(self) -> "ListingResyncApply":
+        if self.confirm != LISTING_CONFIRMATIONS[self.scope]:
+            raise ValueError("confirm does not match scope")
+        return self
 
 
 @router.post("/listing-resync/apply")
@@ -289,9 +305,12 @@ async def listing_resync_apply(
     request: Request,
     user: Annotated[AuthenticatedUser, Depends(require_user)],
 ) -> dict:
-    """Plan 30: write heading, description, SEO text, readable address and Google condition, read each back."""
+    """Plan 30: write heading, description, SEO text, readable address and Google condition, read each back.
 
-    return await _resync_apply(request, user, payload.product_ids, scope=LISTING)
+    ``scope: "description"`` writes the description only.
+    """
+
+    return await _resync_apply(request, user, payload.product_ids, scope=payload.scope)
 
 
 class CopyGroupRefresh(BaseModel):

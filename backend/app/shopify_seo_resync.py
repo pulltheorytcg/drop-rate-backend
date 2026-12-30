@@ -53,6 +53,10 @@ from typing import Any, Awaitable, Callable, Collection, Iterable, Mapping
 from .listing_names import LIBRARY_SQL as LIBRARY_COLUMN
 from .shopify_client import ShopifyApiError
 from .shopify_completeness import (
+    RAW_COPY_NOTE,
+    RAW_PICTURE_NOTE,
+    SEALED_NOTE,
+    SINGLE_COPY_NOTE,
     _description_tokens,
     google_condition,
     product_description_html,
@@ -61,6 +65,8 @@ from .shopify_completeness import (
     seo_description,
     seo_title,
 )
+from .shopify_pooling import pooled_product_description_html
+from .shopify_sealed_pooling import pooled_sealed_description_html
 
 
 logger = logging.getLogger(__name__)
@@ -139,7 +145,11 @@ SEO = "seo"
 # Plan 30 (12 Dec 2026): heading, description, SEO text, readable address
 # (Shopify keeps a 301 from the old one) and Google condition.
 LISTING = "listing"
-SCOPES = (SEO, LISTING)
+# 30 Dec 2026: the product description and nothing else.
+DESCRIPTION = "description"
+SCOPES = (SEO, LISTING, DESCRIPTION)
+CLOSING_TEXT_CHARS = 200
+CLOSING_NOTES = (SINGLE_COPY_NOTE, RAW_PICTURE_NOTE, RAW_COPY_NOTE, SEALED_NOTE)
 
 
 def desired_listing(item: Mapping[str, Any]) -> dict[str, Any]:
@@ -153,6 +163,33 @@ def desired_listing(item: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def description_text(html: object) -> str:
+    """The description as a buyer reads it, without tags."""
+
+    return " ".join(token[1] for token in _description_tokens(html) if token[0] == "text")
+
+
+def _description_summary(html: object) -> dict[str, str]:
+    return {"closing_text": description_text(html)[-CLOSING_TEXT_CHARS:]}
+
+
+def _without_closing_notes(html: object) -> str:
+    text = description_text(html)
+    for note in CLOSING_NOTES:
+        text = text.replace(note, "")
+    return _text(text)
+
+
+def _pooling_recognises(html: object) -> bool:
+    for convert in (pooled_product_description_html, pooled_sealed_description_html):
+        try:
+            convert(str(html or ""))
+        except ValueError:
+            continue
+        return True
+    return False
+
+
 def group_products(rows: Iterable[Mapping[str, Any]], *, scope: str = SEO) -> list[dict[str, Any]]:
     """One entry per Shopify product with its single agreed SEO text.
 
@@ -161,6 +198,7 @@ def group_products(rows: Iterable[Mapping[str, Any]], *, scope: str = SEO) -> li
     ``scope="listing"`` they must also agree on title, description and Google
     condition; the address is chosen per product at write time (the copy
     whose inventory id the live product carries), so pooled copies may differ.
+    With ``scope="description"`` they must agree on the description only.
     """
 
     if scope not in SCOPES:
@@ -196,13 +234,23 @@ def group_products(rows: Iterable[Mapping[str, Any]], *, scope: str = SEO) -> li
             {json.dumps(desired_listing(item), sort_keys=True) for item in items}
             if scope == LISTING else set()
         )
-        if len(seo_options) != 1 or (scope == LISTING and len(listing_options) != 1):
+        descriptions = (
+            {product_description_html(item) for item in items} if scope == DESCRIPTION else set()
+        )
+        if scope == DESCRIPTION:
+            disagree = len(descriptions) != 1
+        else:
+            disagree = len(seo_options) != 1 or (scope == LISTING and len(listing_options) != 1)
+        if disagree:
             entry["blocked"] = "COPIES_DISAGREE_ON_TEXT"
         elif len(skus) != 1 or not next(iter(skus)):
             entry["blocked"] = "COPIES_DISAGREE_ON_SKU"
         else:
-            entry["seo"] = dict(next(iter(seo_options)))
             entry["sku"] = next(iter(skus))
+            if scope == DESCRIPTION:
+                entry["descriptionHtml"] = next(iter(descriptions))
+            else:
+                entry["seo"] = dict(next(iter(seo_options)))
             if scope == LISTING:
                 entry["listing"] = json.loads(next(iter(listing_options)))
                 # A single listing's drop_rate.inventory_id holds the INV code;
@@ -396,6 +444,12 @@ async def resync_seo_text(
     ``scope="listing"`` (products grouped with the same scope) also rewrites
     title, description, address (with Shopify's redirect from the old one)
     and the Google condition, and reads all of them back.
+
+    ``scope="description"`` sends ``descriptionHtml`` only; every other field,
+    SEO text and the Google condition included, must read back unchanged. A
+    live description that pooling still recognises is never replaced by one it
+    does not (``POOLING_NEEDS_CURRENT_DESCRIPTION``), because the shared
+    listing could then no longer be joined or re-joined.
     """
 
     if scope not in SCOPES:
@@ -484,6 +538,16 @@ async def resync_seo_text(
                 if current["handle"] != handle:
                     payload["redirectNewHandle"] = True
                 summary_before, summary_after = _listing_summary(current), _listing_summary(wanted)
+            elif scope == DESCRIPTION:
+                live_html, new_html = before.get("descriptionHtml"), product["descriptionHtml"]
+                current, wanted = _description_tokens(live_html), _description_tokens(new_html)
+                if current != wanted and _pooling_recognises(live_html) and not _pooling_recognises(new_html):
+                    results.append({**base, "status": "SKIPPED", "reason": "POOLING_NEEDS_CURRENT_DESCRIPTION"})
+                    consecutive_errors = 0
+                    continue
+                payload = {"descriptionHtml": new_html}
+                summary_before = _description_summary(live_html)
+                summary_after = _description_summary(new_html)
             else:
                 current = remote_seo(before)
                 wanted = {key: _text(value) for key, value in product["seo"].items()}
@@ -494,6 +558,12 @@ async def resync_seo_text(
                 consecutive_errors = 0
                 continue
             change = {**base, "before": summary_before, "after": summary_after}
+            if scope == DESCRIPTION:
+                # True: more than the closing sentences would change (for example
+                # the card's name), while the title keeps its live wording.
+                change["facts_change"] = (
+                    _without_closing_notes(live_html) != _without_closing_notes(new_html)
+                )
             if not apply:
                 results.append({**change, "status": "WOULD_UPDATE"})
                 writes += 1
@@ -545,6 +615,15 @@ async def resync_seo_text(
             mismatched.extend(key for key in wanted if read_back[key] != wanted[key])
             read_back_summary: Any = _listing_summary(read_back)
             allowed = set(LISTING_FIELDS)
+        elif scope == DESCRIPTION:
+            if _description_tokens(after.get("descriptionHtml")) != wanted:
+                mismatched.append("description")
+            if remote_seo(after) != remote_seo(before):
+                mismatched.append("seo")
+            if remote_listing(after)["googleCondition"] != remote_listing(before)["googleCondition"]:
+                mismatched.append("googleCondition")
+            read_back_summary = _description_summary(after.get("descriptionHtml"))
+            allowed = {"descriptionHtml"}
         else:
             if remote_seo(after) != wanted:
                 mismatched.append("seo")

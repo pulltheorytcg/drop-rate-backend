@@ -39,6 +39,13 @@ card name, and descriptions ended in internal text (Inventory ID, media-policy s
 3. `POST /api/v1/shopify/copy-groups/refresh` with `{"confirm":"REFRESH_COPY_GROUPS","catalogue_ids":[…≤20]}`
    for the `copy_group_catalogue_ids` each apply returns.
 
+Description only (30 Dec 2026): `GET …/listing-resync/report?scope=description&limit=50` (pass the returned
+`resume_after` as `after`), then `POST …/listing-resync/apply` with
+`{"scope":"description","confirm":"RESYNC_LISTING_DESCRIPTION","product_ids":[…≤25]}`. Only `descriptionHtml` is
+sent; every other field must read back unchanged. `facts_change: true` means more than the closing sentences
+would change. `POOLING_NEEDS_CURRENT_DESCRIPTION` means the live text is one pooling still recognises, so it is
+left alone. No copy-group refresh is needed. Audit action: `SHOPIFY_LISTING_DESCRIPTION_RESYNCED`.
+
 Pooled listings take the address of the copy whose inventory id the product carries. A pooled product's
 `drop_rate.inventory_id` holds the anchor copy's inventory UUID (single listings hold the INV code), so
 the re-sync matches either (fix of 12 Dec: 19 pooled listings were skipped as `REMOTE_INVENTORY_ID_NOT_LINKED`).
