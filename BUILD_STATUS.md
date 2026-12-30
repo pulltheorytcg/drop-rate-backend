@@ -1,3 +1,12 @@
+## 30 December 2026 — Listing text: ungraded singles no longer say "this exact copy" (branch `fix/listing-picture-note`; not merged, not deployed; no migration)
+
+- **Owner (29 Dec):** "Fix those next" (Google Merchant Center flags the store for misrepresentation).
+- **Why:** every card description ended "You are buying one physical card: this exact copy", but ungraded singles are mostly shown with the official reference picture, and a pooled listing can hold several copies.
+- **Change (`shopify_completeness.product_description_html`):** an ungraded single now closes with two paragraphs: the picture may be the official reference picture and the copy received is in the condition stated; then "You are buying one physical card in the condition stated, posted from the UK." Graded cards (company and grade both known) keep the old sentence. Sealed products, comics and the Pre-Release / promo image notes are unchanged.
+- **Tests:** `tests/test_shopify_completeness.py`: one pinned sentence updated, nine cases added; the 52 test files touching listing text, pooling and Shopify jobs pass (2,194 passed, 1 skipped).
+- **Found, not changed:** `shopify_pooling.pooled_product_description_html` recognises only the wording used before 12 Dec 2026, so it refuses both the 12 Dec text and this one; joining, re-joining or creating a pooled listing whose live description has the newer text is refused.
+- **Not done:** not merged, not deployed, live listings not re-synced. They keep the old sentence until the founder route `listing-resync/apply` is run for them (`docs/PLAN30_READABLE_LISTINGS.md`).
+
 ## 29 December 2026 — Google channel: watermark rule also covers Bandai's Dragon Ball card-list pictures (branch `fix/google-dbs-sample-watermark`)
 
 - **Owner (29 Dec):** any game's cards may be offered to Google "as long as the images don't have a watermark across it"; "remove and fix EVERYTHING that would cause google an issue".
