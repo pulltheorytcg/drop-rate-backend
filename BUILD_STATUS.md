@@ -1,3 +1,45 @@
+## 30 December 2026 — Wanted list: may count Google showings of a card's price page (branch `claude/charming-hamilton-8ccwyv`; built, OFF; not merged, not deployed; migration not applied)
+
+- **What:** `card_demand.py` can add one more signal to a card's demand score: how many times Google showed that card's price page in the last 30 days (page totals from `tcg.search_console_rows`; no search terms are read). Only cards we do not hold gain from it. Each showing counts half a page view, capped at 10 points, so it can never outweigh two buyers pressing "Want this card".
+- **Why:** Search Console was connected on 30 Dec. A price page Google already shows, with nothing to buy on it, is the clearest sign of what stock to look for.
+- **Switch:** `TCG_WANTED_LIST_GOOGLE_ENABLED` (default off). With it off the read is not made and scores are identical to before.
+- **Migration:** `20261230210000_wanted_list_google_signal.sql` adds one read-only, founders-only function, `tcg_private.search_console_card_impressions(integer)`, granted to `tcg_api`. No table is created or changed.
+- **Fail closed:** the read runs in its own savepoint; a refusal, a missing function or an unreadable answer logs `WANTED_LIST_GOOGLE_SIGNAL_SKIPPED` and the list is built without the signal. Non-integer or negative figures are ignored.
+- **Tests:** `tests/test_wanted_list_google_signal.py` (14).
+- **Not done:** not merged, not deployed, migration not applied, switch off.
+
+## 30 December 2026 — Page improver: weekly tests of search titles and descriptions with holdout pages (branch `claude/charming-hamilton-8ccwyv`; built, OFF; not merged, not deployed; migration not applied)
+
+- **Why:** changes to card and set page titles could be recorded and applied, but nothing chose pages, compared them with untouched pages, or kept or reverted them.
+- **Built (`backend/app/page_improver.py`, `TCG_PAGE_IMPROVER_ENABLED`, default off):** a weekly loop, no AI. It scores due tests, starts new ones on pages Google shows but people rarely click, and gives more pages to wordings that keep winning. 3 card titles, 3 set titles and 2 card descriptions. Founder routes: `GET /api/v1/founder/page-improver` (read only) and `POST …/apply` (confirm `APPLY_PAGE_TESTS`). Rules in plain language: `docs/PAGE_IMPROVER.md`.
+- **Fair comparison:** one page in three is never changed (fixed by its address). Equal windows, 28 days before and 28 after, skipping the first 7 days; the result is measured against the holdouts over the same dates.
+- **Thresholds:** page: 10+ impressions in 28 days, position 3 to 20, under 3% clicks. Test: 3+ pages and 250+ impressions per side. Keep: click rate up 20%+ against the holdouts at about 90% confidence. Clear loss: revert. Otherwise extend once, then revert. Cap 10 pages a week, up to 50 as wordings win (3+ decided, 60%+ kept); retired at 5+ decided with 20% or fewer kept.
+- **Prices (`card_pages.py`):** a stored title holds the token `{price:£0.00}`, filled each night from the page's own price; no price, or older code, means the built text.
+- **Migration `20261230200000_page_improver_tests.sql` (additive):** four private tables and five functions for `tcg_api`, platform admin only. No existing table, constraint or function is altered.
+- **Tests:** `tests/test_page_improver.py` (47); `tests/page_improver_postgres.py` runs the same journey through the real functions, run by hand on a local PostgreSQL 16 (passes), not in CI.
+- **Expect nothing at first:** search data is about 15 impressions a day for the whole site and only began in mid December. No test can start before mid January, and at this traffic none would start then either; the report says so.
+- **Not done:** not merged, not deployed, migration not applied, switch off. No live Search Console or Shopify page was read. The hand-run weekly task's functions are unchanged.
+
+## 30 December 2026 — Shopify theme: question-and-answer blocks on card and set price pages (published 30 Dec; no backend change)
+
+- **Why:** niche research (30 Dec) found Google's AI answers cite pages that answer the buyer's question in plain text, per exact printing, in pounds. Card and set pages had no questions and no FAQ data.
+- **Built (theme `206863499611`, published 30 Dec after merging in a change made to `snippets/dr-product-structured-data.liquid` outside this session):** snippets `dr-page-faq`, `dr-card-faq`, `dr-set-faq`, rendered by `sections/dr-card-page.liquid` (end of page) and `sections/dr-set-page.liquid` (above the full card list). Visible questions plus `FAQPage` data. Card: worth in the UK, where to buy, which set. Set: most valuable card, how many cards, release date, where to buy singles.
+- **Rules:** every answer is filled from that page's own fields and live stock. No price field means no price question. No price source and no price date (owner decision 19 Dec).
+- **Looked at:** preview of one One Piece card page (phone) and one set page (desktop). Not validated with Google's rich results test.
+- **Found, not changed:** the live card page prints "checked <date>" beside the price and the set page names eBay and Cardmarket as sources, against the 19 Dec owner decision; the 19 Dec entry left this unchecked. The set intro reads "a English set". Product tiles under a One Piece card page show SAMPLE-marked pictures.
+- **Checked live after publish:** one card page and one set page return the block and `FAQPage` data with 3 questions each. **Not done:** Research, competitor study and backend audit are in the session, not in `docs/`.
+
+## 30 December 2026 — Card pages: price movement over 30 and 90 days (branch `claude/charming-hamilton-8ccwyv`; built, OFF; not merged, not deployed; no migration)
+
+- **Why:** competitor research found no UK site showing price history in pounds on a public card page. The nightly job already writes one Shopify page per card and stores daily price marks.
+- **Built (`backend/app/card_page_movement.py`, used by `card_pages.py`; `TCG_CARD_PAGE_MOVEMENT_ENABLED`, default off):** four new page fields, `change_30d_pct`, `change_90d_pct` ("12.5", "-8.0", "0.0"), `price_30d_ago`, `price_90d_ago` (pounds), and one plain sentence per period after the price ("Up 12.5% over 30 days."). No source, no calendar date; search title and description unchanged.
+- **Blank unless all hold:** today's price is observed and firm (`price_quotable`, as in the weekly movers); a stored mark is dated within 3 days of the day 30 days ago (7 days for 90); that price was £1 or more. Nothing is estimated between marks.
+- **Switch off:** fields and digest are exactly as before (checked against digests taken from the previous code), so no page is rewritten.
+- **Fails closed:** the page type's fields are checked at the start of each pass. If they are missing, of another type or unreadable, pages are written as with the switch off, and the pass report says `movement: DEFINITION_NOT_READY` (or `DEFINITION_UNREADABLE`). Unreadable marks blank the fields. The pass is never stopped. Marks are read twice per game per pass.
+- **Limit (marks are stored only when a price changes):** a card whose price has been steady for longer than the window has no mark near the day, so it shows blank, not "No change". Marks began about 14 Dec 2026: the first 30-day figures can appear about 10 Jan 2027 and 90-day ones in early March 2027; around mid January many cards will show a figure from their first mark and then lose it.
+- **Limit (source):** the stored-marks read does not return the earlier mark's source, so a move between eBay asking and Cardmarket counts as a price move, as in the weekly movers.
+- **Tests:** `tests/test_card_page_movement.py` (34).
+- **Not done:** not merged, not deployed; switch off; the theme does not print the new fields yet. **Manual step before switching on:** no code creates the Shopify page types, so in Shopify admin (Settings, Custom data, Metaobjects, `card`) add four fields of type single line text with exactly these keys: `change_30d_pct`, `price_30d_ago`, `change_90d_pct`, `price_90d_ago`. The first pass with the switch on rewrites every card page once. If it is switched off later, the sentence goes at the next pass but the last values stay in the four fields, so the theme must stop printing them too.
 ## 30 December 2026 — Listing text: ungraded singles no longer say "this exact copy" (branch `fix/listing-picture-note`; not merged, not deployed; no migration)
 
 - **Owner (29 Dec):** "Fix those next" (Google Merchant Center flags the store for misrepresentation).

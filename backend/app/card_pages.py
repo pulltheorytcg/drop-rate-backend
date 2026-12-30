@@ -16,6 +16,8 @@ filled from our own data, no paid calls per run:
 * **Price:** the existing rule (``market_price``): eBay UK asking from 3+ distinct sellers,
   else Cardmarket, else no price. The page text shows the figure only ("UK price: £X."), with no
   source and no date (owner decisions of 19 Dec 2026).
+* **Price movement:** how far the price moved over 30 and 90 days, only with
+  ``TCG_CARD_PAGE_MOVEMENT_ENABLED`` on (default off); see ``card_page_movement``.
 * **Google's rule on mass-made pages:** a card page is shown to search only when it carries a
   real UK price or our stock; otherwise it is kept but marked ``noindex`` (never deleted).
 * **Pictures:** none (rights notes of 7 Dec; Bandai pictures carry a SAMPLE mark).
@@ -38,7 +40,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Mapping
 from uuid import UUID, uuid4
 
-from . import market_price
+from . import card_page_movement, market_price
 from .drop_rate_estimate_display import add_to_page_cards, page_amount
 from .db import user_connection
 
@@ -197,8 +199,11 @@ def card_title(card: Mapping[str, Any]) -> str:
 
 
 def card_fields(card: Mapping[str, Any], *, set_gid: str | None, related: list[str],
-                now: datetime) -> dict[str, Any]:
-    """The card page's fields (strings, as Shopify takes them) plus its digest."""
+                now: datetime, movement: Mapping[int, int] | None = None) -> dict[str, Any]:
+    """The card page's fields (strings, as Shopify takes them) plus its digest.
+
+    ``movement`` is this card's earlier prices ({30: pence, 90: pence}); None leaves movement out.
+    """
     price = card.get("price") or {}
     minor = price.get("market_value_minor")
     title = card_title(card)
@@ -255,6 +260,12 @@ def card_fields(card: Mapping[str, Any], *, set_gid: str | None, related: list[s
         "seo_description": description[:320],
         "noindex": "false" if (has_value or stock) else "true",
     }
+    if movement is not None and card_page_movement.enabled():
+        moved, sentences = card_page_movement.page_fields(minor if price_quotable(price) else None, movement)
+        fields.update(moved)
+        if sentences:  # page text only: search titles and descriptions do not carry a daily percentage
+            at = lines.index(f"UK price: {money(minor)}.") + 1
+            fields["intro"] = " ".join(lines[:at] + sentences + lines[at:])
     return _with_digest(fields, now)
 
 
@@ -326,6 +337,11 @@ OVERRIDE_FIELDS = {CARD_TYPE: {"seo_title", "seo_description", "related"},
                    SET_TYPE: {"seo_title", "seo_description"}}
 SEO_DESCRIPTION_MAX = 320
 _MONEY_RE = re.compile(r"£\s?[\d,]+(?:\.\d{1,2})?")
+# A stored title or description never holds a price figure that could go stale: it holds this token, filled
+# here each night from the page's own price_gbp; with no price the change is skipped and the built text
+# stays. The £0.00 inside is deliberate: code from before this token (a rolled-back deploy) reads it as a
+# price the page does not show and skips the change, so the raw token can never reach a public page.
+PRICE_TOKEN = "{price:£0.00}"
 
 
 def override_map(raw: Any) -> dict[tuple[str, str], dict[str, str]]:
@@ -345,6 +361,19 @@ def _amounts(text: str) -> set[str]:
     return {re.sub(r"\s", "", m) for m in _MONEY_RE.findall(text or "")}
 
 
+def _with_price(text: str, built: Mapping[str, Any]) -> str | None:
+    """The text with the page's own price in place of the token; None when it cannot be filled."""
+    if PRICE_TOKEN in text:
+        try:
+            price = money(round(float(built.get("price_gbp") or 0) * 100))
+        except (TypeError, ValueError, OverflowError):
+            price = ""
+        if not price:
+            return None
+        text = text.replace(PRICE_TOKEN, price)
+    return None if "{" in text or "}" in text else text
+
+
 def checked_override(field: str, value: str, built: Mapping[str, Any],
                      gid_for: Any = None) -> str | None:
     """The value to write, or None when the change is not safe to apply."""
@@ -356,7 +385,9 @@ def checked_override(field: str, value: str, built: Mapping[str, Any],
         gids = [gid_for(h) for h in handles if isinstance(h, str)] if gid_for and isinstance(handles, list) else []
         gids = list(dict.fromkeys(g for g in gids if g))[:RELATED_CARDS]
         return json.dumps(gids) if gids else None
-    text = _text(value)
+    text = _with_price(_text(value), built)
+    if text is None:
+        return None
     if field == "seo_title":
         if not text.endswith(SUFFIX):
             text += SUFFIX
@@ -1127,6 +1158,8 @@ async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool, 
     overrides = await load_overrides(pool, actor_user_id)
     budget = limit if limit is not None else 10 ** 9
     fresh = new_pages if new_pages is not None else new_pages_per_pass()
+    movement = await card_page_movement.prepare(pool, client, actor_user_id, CARD_TYPE,
+                                                {c["system_code"] for c in cards}, today=today, counts=counts)
     known_sets = await existing_pages(client, SET_TYPE)
     known_cards = await existing_pages(client, CARD_TYPE)
     keep_existing_addresses(sets, cards, known_sets, known_cards)
@@ -1185,7 +1218,7 @@ async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool, 
                 twin = card_gids.get(card.get("twin") or "")
                 related = ([twin] if twin else []) + [gid for gid in neighbours if gid != twin]
                 fields = card_fields(card, set_gid=set_gids.get(entry["handle"]), related=related[:RELATED_CARDS],
-                                     now=now)
+                                     now=now, movement=None if movement is None else movement.get(card["key"], {}))
                 fields = with_overrides(fields, overrides.get((CARD_TYPE, handle)), now=now,
                                         counts=counts, gid_for=lambda h: (known_cards.get(h) or (None,))[0])
                 is_new = handle not in known_cards
@@ -1220,8 +1253,9 @@ async def run_pass(pool: Any, client: Any, actor_user_id: UUID, *, apply: bool, 
     await progress.finish(pool, actor_user_id, today, {k: v for k, v in counts.items()
                                                        if k not in ("by_group", "sets_without_english_name")})
     log.info("CARD_PAGES_PASS sets=%s cards=%s written=%s created=%s unchanged=%s errors=%s deferred_sets=%s "
-             "resumed_sets=%s", counts["sets"], counts["cards"], counts["written"], counts["created"],
-             counts["unchanged"], counts["errors"], counts["sets_deferred"], counts["resumed_sets"])
+             "resumed_sets=%s movement=%s", counts["sets"], counts["cards"], counts["written"], counts["created"],
+             counts["unchanged"], counts["errors"], counts["sets_deferred"], counts["resumed_sets"],
+             counts.get("movement", "OFF"))
     return {"mode": "APPLY", "counts": counts}
 
 
