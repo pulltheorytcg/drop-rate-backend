@@ -208,6 +208,30 @@ async def shopify_line_fulfilment(order_reference: str, line_reference: str,
     return (await read_line_fulfilment(order_reference, line_reference, client))[1]
 
 
+async def _mark_untracked_sent(pool: Any, user_id: UUID, request_id: str, order_item_id: UUID,
+                               order_reference: str | None, line_reference: str | None,
+                               client: ShopifyAdminClient | None) -> str:
+    """Mark an untracked line sent in Shopify and keep its fulfilment id. Returns the state; never raises."""
+
+    from .untracked_dispatch import mark_sent
+    try:
+        outcome = await mark_sent(client or _client(), order_reference, line_reference)
+    except Exception as exc:  # noqa: BLE001 - the posting record stands whatever happens here
+        log.warning("UNTRACKED_DISPATCH_FAILED type=%s", type(exc).__name__)
+        return "UNAVAILABLE"
+    log.info("UNTRACKED_DISPATCH state=%s order_item_id=%s", outcome["state"], order_item_id)
+    if outcome["shopify_fulfillment_gid"]:
+        try:
+            async with user_connection(pool, user_id, request_id) as connection:
+                await connection.execute(
+                    """update tcg.order_item_fulfilments set shopify_fulfillment_gid=$2,version=version+1,updated_at=now()
+                       where order_item_id=$1 and shopify_fulfillment_gid is null""",
+                    order_item_id, outcome["shopify_fulfillment_gid"])
+        except Exception as exc:  # noqa: BLE001 - the buyer was told; the id is only a convenience
+            log.warning("UNTRACKED_DISPATCH_ID_NOT_KEPT type=%s", type(exc).__name__)
+    return outcome["state"]
+
+
 def _posted_at(posted_on: date | None, placed_at: datetime) -> datetime:
     now = datetime.now(timezone.utc)
     if posted_on is None or posted_on == now.date():
@@ -311,26 +335,35 @@ async def record_posted(pool: Any, user_id: UUID, request_id: str, order_item_id
             order_item_id, row["owner_id"], who_posted, carrier, tracking, url, source, fulfilment_gid,
             posted_at, user_id)
         if created is not None:
-            return {"state": "POSTED", "fulfilment": dict(created)}
-        existing = await connection.fetchrow(
-            f"select {FULFILMENT_COLUMNS} from tcg.order_item_fulfilments where order_item_id=$1 for update",
-            order_item_id)
-        if existing is None:  # pragma: no cover - conflict row hidden by RLS
-            raise HTTPException(404, "Sold card not found")
-        if tracking and existing["tracking_number"] is None:
-            updated = await connection.fetchrow(
-                f"""update tcg.order_item_fulfilments set tracking_number=$2,tracking_source=$3,
-                      carrier=coalesce(carrier,$4),tracking_url=coalesce(tracking_url,$5),
-                      shopify_fulfillment_gid=coalesce(shopify_fulfillment_gid,$6),
-                      version=version+1,updated_at=now()
-                    where order_item_id=$1 and tracking_number is null
-                    returning {FULFILMENT_COLUMNS}""",
-                order_item_id, tracking, source, carrier, url, fulfilment_gid)
-            return {"state": "TRACKING_ADDED", "fulfilment": dict(updated or existing)}
-        if tracking and existing["tracking_number"] and tracking != existing["tracking_number"] \
-                and payload.tracking_number is not None:
-            raise HTTPException(409, "This card already has a different tracking number. Contact Drop Rate to change it.")
-        return {"state": "ALREADY_POSTED", "fulfilment": dict(existing)}
+            outcome = {"state": "POSTED", "fulfilment": dict(created)}
+        else:
+            existing = await connection.fetchrow(
+                f"select {FULFILMENT_COLUMNS} from tcg.order_item_fulfilments where order_item_id=$1 for update",
+                order_item_id)
+            if existing is None:  # pragma: no cover - conflict row hidden by RLS
+                raise HTTPException(404, "Sold card not found")
+            if tracking and existing["tracking_number"] is None:
+                updated = await connection.fetchrow(
+                    f"""update tcg.order_item_fulfilments set tracking_number=$2,tracking_source=$3,
+                          carrier=coalesce(carrier,$4),tracking_url=coalesce(tracking_url,$5),
+                          shopify_fulfillment_gid=coalesce(shopify_fulfillment_gid,$6),
+                          version=version+1,updated_at=now()
+                        where order_item_id=$1 and tracking_number is null
+                        returning {FULFILMENT_COLUMNS}""",
+                    order_item_id, tracking, source, carrier, url, fulfilment_gid)
+                return {"state": "TRACKING_ADDED", "fulfilment": dict(updated or existing)}
+            if tracking and existing["tracking_number"] and tracking != existing["tracking_number"] \
+                    and payload.tracking_number is not None:
+                raise HTTPException(409, "This card already has a different tracking number. Contact Drop Rate to change it.")
+            outcome = {"state": "ALREADY_POSTED", "fulfilment": dict(existing)}
+    # The buyer chose untracked post: tell Shopify outside the transaction, so the buyer gets the dispatch
+    # email. A retry tries again until Shopify holds it; a line already marked sent is left alone.
+    record = outcome["fulfilment"]
+    if untracked_postage_enabled() and row["source"] == "SHOPIFY" \
+            and record.get("carrier") == SERVICE_LABELS[UNTRACKED] and not record.get("shopify_fulfillment_gid"):
+        outcome["shopify_dispatch"] = await _mark_untracked_sent(
+            pool, user_id, request_id, order_item_id, order_reference, line_reference, client)
+    return outcome
 
 
 async def record_delivered(connection: asyncpg.Connection, order_item_id: UUID, delivered_at: datetime,
