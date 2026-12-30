@@ -60,10 +60,18 @@ SCAN_NOTE = "Buyers are looking for this one"
 # Weights: one press of "Want this card" is worth five page views; a sold-out copy four.
 W_WANT, W_VIEW, W_SEARCH, W_SOLD = 5.0, 1.0, 3.0, 4.0
 RISE_FROM_PCT, RISE_MAX = 10.0, 5.0
+# 30 Dec 2026: Google showing a card's price page is weaker evidence than a visit (nobody has
+# arrived yet), so it counts half a view per showing and can never outweigh two "Want" presses.
+GOOGLE_SETTING = "TCG_WANTED_LIST_GOOGLE_ENABLED"
+W_GOOGLE, GOOGLE_MAX = 0.5, 10.0
 
 
 def enabled() -> bool:
     return os.getenv(SETTING, "true").strip().lower() not in {"0", "false", "no", "off"}
+
+
+def google_enabled() -> bool:
+    return os.getenv(GOOGLE_SETTING, "false").strip().lower() in {"1", "true", "yes", "on"}
 
 
 # --- Scoring (pure) ---------------------------------------------------------------
@@ -75,7 +83,7 @@ def price_change_pct(now_minor: int | None, then_minor: int | None) -> float | N
 
 
 def score(*, wants: int = 0, views: int = 0, searches: float = 0.0, sold_out: int = 0,
-          change_pct: float | None = None) -> tuple[float, list[str]]:
+          change_pct: float | None = None, google: int = 0) -> tuple[float, list[str]]:
     """Demand score and plain-words reasons. Price movement only adds to a card buyers already show up for,
     or one that is rising fast: a rise alone is a signal of demand in the wider market."""
     total, reasons = 0.0, []
@@ -91,6 +99,9 @@ def score(*, wants: int = 0, views: int = 0, searches: float = 0.0, sold_out: in
     if sold_out:
         total += W_SOLD * sold_out
         reasons.append(f"Sold out in our store ({sold_out} sold)")
+    if google > 0:
+        total += min(GOOGLE_MAX, W_GOOGLE * google)
+        reasons.append(f"Shown in Google searches {google} time{'s' if google != 1 else ''}")
     if change_pct is not None and change_pct >= RISE_FROM_PCT:
         total += min(RISE_MAX, change_pct / 10)
         reasons.append(f"UK price up {change_pct:.0f}%")
@@ -233,6 +244,25 @@ def _identity(row: Mapping[str, Any]) -> tuple[str, str, str]:
     return (row["system_code"], row["language"], row["provider_id"])
 
 
+def _count(value: Any) -> int:
+    return value if type(value) is int and value > 0 else 0
+
+
+async def google_showings(connection: Any) -> dict[str, int]:
+    """{card page handle: times Google showed it}, or {} when switched off, not connected, or the
+    function is not there yet. Read inside its own savepoint so a refusal cannot spoil the pass."""
+    if not google_enabled():
+        return {}
+    try:
+        async with connection.transaction():
+            raw = await connection.fetchval("select tcg_private.search_console_card_impressions($1)", SIGNAL_DAYS)
+        data = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
+        return {str(handle): _count(shown) for handle, shown in data.items() if _count(shown)}
+    except Exception as exc:  # noqa: BLE001 - the list is built without this signal
+        log.warning("WANTED_LIST_GOOGLE_SIGNAL_SKIPPED type=%s", type(exc).__name__)
+        return {}
+
+
 async def build_rows(connection: Any, shop: Mapping[str, Any], *, now: datetime) -> dict[str, Any]:
     batch = await card_pages.load_batch(connection, now=now)
     cards = batch["cards"]
@@ -248,6 +278,7 @@ async def build_rows(connection: Any, shop: Mapping[str, Any], *, now: datetime)
                                          today - timedelta(days=14), today - timedelta(days=6))
     past = json.loads(raw_past) if isinstance(raw_past, str) else dict(raw_past or {})
     shares, unmatched = search_shares(shop.get("terms") or [], cards)
+    shown = await google_showings(connection)
     landings = shop.get("landings") or {}
     pages = shop.get("pages")
     rows = []
@@ -266,8 +297,9 @@ async def build_rows(connection: Any, shop: Mapping[str, Any], *, now: datetime)
         card_views = 0 if in_stock else max(sum(int(views.get(h, 0)) for h in handles),
                                             sum(int(landings.get(h, 0)) for h in handles))
         sold_out = 0 if in_stock else sold.get(identity, 0)
+        card_google = 0 if in_stock else sum(shown.get(h, 0) for h in handles)
         demand, reasons = score(wants=card_wants, views=card_views, searches=shares.get(card["key"], 0.0),
-                                sold_out=sold_out, change_pct=change)
+                                sold_out=sold_out, change_pct=change, google=card_google)
         rows.append({
             "card_key": card["key"], "system_code": card["system_code"], "language": card["language"],
             "provider_id": card["provider_id"], "card_handle": page_handle(handles, pages),
