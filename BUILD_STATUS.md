@@ -1,3 +1,23 @@
+## 30 December 2026 — Shopify theme: question-and-answer blocks on card and set price pages (saved in the live theme, NOT published; no backend change)
+
+- **Why:** niche research (30 Dec) found Google's AI answers cite pages that answer the buyer's question in plain text, per exact printing, in pounds. Card and set pages had no questions and no FAQ data.
+- **Built (theme `206863499611`, saved as version `e7c07c5b`, waiting to be published):** snippets `dr-page-faq`, `dr-card-faq`, `dr-set-faq`, rendered by `sections/dr-card-page.liquid` (end of page) and `sections/dr-set-page.liquid` (above the full card list). Visible questions plus `FAQPage` data. Card: worth in the UK, where to buy, which set. Set: most valuable card, how many cards, release date, where to buy singles.
+- **Rules:** every answer is filled from that page's own fields and live stock. No price field means no price question. No price source and no price date (owner decision 19 Dec).
+- **Looked at:** preview of one One Piece card page (phone) and one set page (desktop). Not validated with Google's rich results test.
+- **Found, not changed:** the live card page prints "checked <date>" beside the price and the set page names eBay and Cardmarket as sources, against the 19 Dec owner decision; the 19 Dec entry left this unchecked. The set intro reads "a English set". Product tiles under a One Piece card page show SAMPLE-marked pictures.
+- **Not done:** not published (needs the owner's yes). Research, competitor study and backend audit are in the session, not in `docs/`.
+
+## 30 December 2026 — Card pages: price movement over 30 and 90 days (branch `claude/charming-hamilton-8ccwyv`; built, OFF; not merged, not deployed; no migration)
+
+- **Why:** competitor research found no UK site showing price history in pounds on a public card page. The nightly job already writes one Shopify page per card and stores daily price marks.
+- **Built (`backend/app/card_page_movement.py`, used by `card_pages.py`; `TCG_CARD_PAGE_MOVEMENT_ENABLED`, default off):** four new page fields, `change_30d_pct`, `change_90d_pct` ("12.5", "-8.0", "0.0"), `price_30d_ago`, `price_90d_ago` (pounds), and one plain sentence per period after the price ("Up 12.5% over 30 days."). No source, no calendar date; search title and description unchanged.
+- **Blank unless all hold:** today's price is observed and firm (`price_quotable`, as in the weekly movers); a stored mark is dated within 3 days of the day 30 days ago (7 days for 90); that price was £1 or more. Nothing is estimated between marks.
+- **Switch off:** fields and digest are exactly as before (checked against digests taken from the previous code), so no page is rewritten.
+- **Fails closed:** the page type's fields are checked at the start of each pass. If they are missing, of another type or unreadable, pages are written as with the switch off, and the pass report says `movement: DEFINITION_NOT_READY` (or `DEFINITION_UNREADABLE`). Unreadable marks blank the fields. The pass is never stopped. Marks are read twice per game per pass.
+- **Limit (marks are stored only when a price changes):** a card whose price has been steady for longer than the window has no mark near the day, so it shows blank, not "No change". Marks began about 14 Dec 2026: the first 30-day figures can appear about 10 Jan 2027 and 90-day ones in early March 2027; around mid January many cards will show a figure from their first mark and then lose it.
+- **Limit (source):** the stored-marks read does not return the earlier mark's source, so a move between eBay asking and Cardmarket counts as a price move, as in the weekly movers.
+- **Tests:** `tests/test_card_page_movement.py` (34).
+- **Not done:** not merged, not deployed; switch off; the theme does not print the new fields yet. **Manual step before switching on:** no code creates the Shopify page types, so in Shopify admin (Settings, Custom data, Metaobjects, `card`) add four fields of type single line text with exactly these keys: `change_30d_pct`, `price_30d_ago`, `change_90d_pct`, `price_90d_ago`. The first pass with the switch on rewrites every card page once. If it is switched off later, the sentence goes at the next pass but the last values stay in the four fields, so the theme must stop printing them too.
 ## 30 December 2026 — Listing text: ungraded singles no longer say "this exact copy" (branch `fix/listing-picture-note`; not merged, not deployed; no migration)
 
 - **Owner (29 Dec):** "Fix those next" (Google Merchant Center flags the store for misrepresentation).
