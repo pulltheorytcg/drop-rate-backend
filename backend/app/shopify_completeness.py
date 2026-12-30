@@ -303,7 +303,16 @@ def condition_in_words(item: Mapping[str, Any]) -> str:
     return _CONDITION_WORDS.get(condition.casefold(), f"{condition}.")
 
 
+# Graded slabs only: a slab is unique and shown with our own photo.
 SINGLE_COPY_NOTE = "You are buying one physical card: this exact copy, posted from the UK."
+# Ungraded singles (30 Dec 2026): usually shown with the official reference
+# picture, and a pooled listing can hold several copies, so the text must not
+# promise "this exact copy" beside the picture.
+RAW_PICTURE_NOTE = (
+    "Picture: this may be the official reference picture of the card, not a photo of the copy "
+    "you will receive. The copy you receive is in the condition stated above."
+)
+RAW_COPY_NOTE = "You are buying one physical card in the condition stated, posted from the UK."
 SEALED_NOTE = "You are buying one factory-sealed product: this exact item, posted from the UK."
 
 
@@ -388,11 +397,14 @@ def product_description_html(item: Mapping[str, Any]) -> str:
             "shown for this promotional/event printing. The physical promotional "
             "printing or event markings may differ from the reference image.</p>"
         )
+    graded = _known(item.get("grading_company")) and _known(item.get("grade"))
+    closing_notes = (SINGLE_COPY_NOTE,) if graded else (RAW_PICTURE_NOTE, RAW_COPY_NOTE)
+    closing = "".join(f"<p>{escape(note)}</p>" for note in closing_notes)
     return (
         f"<p>{escape(seo_description_lead(item))}</p>"
         f"<ul>{rows}</ul>"
         f"{reference_image_note}"
-        f"<p>{escape(SINGLE_COPY_NOTE)}</p>"
+        f"{closing}"
     )
 
 

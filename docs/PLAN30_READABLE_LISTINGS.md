@@ -19,8 +19,9 @@ card name, and descriptions ended in internal text (Inventory ID, media-policy s
   ("Japanese", not "JP"; "Normal" finish left out). The live theme's H1 shows the text before the
   first ` · `; titles no longer contain one, so the H1 is the whole heading.
 - **Description**: what the card is (rarity, set, series, game), a facts list (game, series, set,
-  number, rarity, finish, language, condition in plain words) and "one physical card: this exact copy,
-  posted from the UK". No inventory id or policy text; the id stays in `drop_rate.inventory_id`.
+  number, rarity, finish, language, condition in plain words) and a closing note. Graded cards: "one physical
+  card: this exact copy, posted from the UK". Ungraded singles (since 30 Dec 2026): the picture may be
+  the official reference picture, then "one physical card in the condition stated". No inventory id or policy text; the id stays in `drop_rate.inventory_id`.
   The promo/pre-release reference-image notes are kept.
 - **Google condition**: metafield `mm-google-shopping.condition` = `new` only for factory-sealed
   products, `used` for every opened single and graded slab (Google: "used" = original packaging
@@ -37,6 +38,13 @@ card name, and descriptions ended in internal text (Inventory ID, media-policy s
    back unchanged. One audit row per linked item (`SHOPIFY_LISTING_TEXT_RESYNCED`).
 3. `POST /api/v1/shopify/copy-groups/refresh` with `{"confirm":"REFRESH_COPY_GROUPS","catalogue_ids":[…≤20]}`
    for the `copy_group_catalogue_ids` each apply returns.
+
+Description only (30 Dec 2026): `GET …/listing-resync/report?scope=description&limit=50` (pass the returned
+`resume_after` as `after`), then `POST …/listing-resync/apply` with
+`{"scope":"description","confirm":"RESYNC_LISTING_DESCRIPTION","product_ids":[…≤25]}`. Only `descriptionHtml` is
+sent; every other field must read back unchanged. `facts_change: true` means more than the closing sentences
+would change. `POOLING_NEEDS_CURRENT_DESCRIPTION` means the live text is one pooling still recognises, so it is
+left alone. No copy-group refresh is needed. Audit action: `SHOPIFY_LISTING_DESCRIPTION_RESYNCED`.
 
 Pooled listings take the address of the copy whose inventory id the product carries. A pooled product's
 `drop_rate.inventory_id` holds the anchor copy's inventory UUID (single listings hold the INV code), so

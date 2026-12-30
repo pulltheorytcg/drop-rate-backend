@@ -242,9 +242,69 @@ def test_description_has_no_internal_text_and_keeps_the_id_in_a_metafield() -> N
     assert "<strong>Series:</strong> Mega Evolution" in html
     assert "<strong>Condition:</strong> Near Mint: " in html
     assert "<strong>Finish:</strong>" not in html  # "Normal" says nothing
-    assert "one physical card: this exact copy, posted from the UK" in html
+    assert "one physical card in the condition stated, posted from the UK" in html
     fields = {row["key"]: row["value"] for row in plan["metafields"]}
     assert fields["inventory_id"] == _card()["inventory_code"]
+
+
+RAW_CLOSING = (
+    "<p>Picture: this may be the official reference picture of the card, not a photo of the copy "
+    "you will receive. The copy you receive is in the condition stated above.</p>"
+    "<p>You are buying one physical card in the condition stated, posted from the UK.</p>"
+)
+GRADED_CLOSING = "<p>You are buying one physical card: this exact copy, posted from the UK.</p>"
+
+
+@pytest.mark.parametrize("overrides", [
+    {},
+    {"grading_company": "PSA"},  # a company without a grade is not a graded card
+    {"grading_company": "PSA", "grade": "Unknown"},
+    {"grading_company": "n/a", "grade": "10"},
+])
+def test_ungraded_single_does_not_promise_the_pictured_copy(overrides) -> None:
+    html = build_shopify_product_plan(_card(**overrides))["descriptionHtml"]
+    assert html.endswith("</ul>" + RAW_CLOSING)
+    assert "this exact copy" not in html
+
+
+def test_graded_card_keeps_the_exact_copy_sentence() -> None:
+    html = build_shopify_product_plan(
+        _card(grading_company="PSA", grade="10", condition=None))["descriptionHtml"]
+    assert html.endswith("</ul>" + GRADED_CLOSING)
+    assert "Picture:" not in html
+    assert "in the condition stated" not in html
+
+
+def test_sealed_and_comic_closing_text_is_unchanged() -> None:
+    sealed = build_shopify_product_plan(
+        _card(product_type="SEALED", seal_status="SEALED", condition=None))["descriptionHtml"]
+    assert sealed.endswith(
+        "<p>You are buying one factory-sealed product: this exact item, posted from the UK.</p>")
+    comic = build_shopify_product_plan(_card(product_type="COMIC", game="Comics"))["descriptionHtml"]
+    assert "one physical comic book, the exact copy listed, posted from the UK.</p>" in comic
+    assert comic.endswith("</ul>")
+    for html in (sealed, comic):
+        assert "Picture:" not in html
+        assert "in the condition stated" not in html
+
+
+@pytest.mark.parametrize("overrides", [
+    {"game": "Dragon Ball Super", "set_name": "Dawn of the Z-Legends Pre-Release Cards"},
+    {"game": "One Piece", "set_name": "One Piece Promotion Cards"},
+])
+def test_image_note_stays_before_the_new_paragraphs(overrides) -> None:
+    html = build_shopify_product_plan(_card(**overrides))["descriptionHtml"]
+    assert html.count("<strong>Image note:</strong>") == 1
+    assert html.endswith("reference image.</p>" + RAW_CLOSING)
+
+
+def test_ungraded_description_is_escaped() -> None:
+    html = build_shopify_product_plan(
+        _card(name="Seel <b>&</b>", condition="Near Mint <i>"))["descriptionHtml"]
+    assert "<b>" not in html and "<i>" not in html
+    assert "Seel &lt;b&gt;&amp;&lt;/b&gt;" in html
+    assert "Near Mint &lt;i&gt;." in html
+    assert html.endswith(RAW_CLOSING)
 
 
 def test_pre_release_description_discloses_reference_image_difference() -> None:
