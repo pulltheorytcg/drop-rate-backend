@@ -31,6 +31,7 @@ from .store_own_stock import router as store_own_stock_router
 from .shopify_pool_prices import router as shopify_pool_prices_router
 from .price_badge import router as price_badge_router
 from .search_console import router as search_console_router
+from .page_improver import router as page_improver_router
 from .card_demand import router as wanted_router, founder_router as wanted_founder_router
 from .store_blog import founder_router as blog_founder_router
 from .stream_probe import router as stream_probe_router
@@ -437,6 +438,11 @@ def create_app() -> FastAPI:
             from . import search_console
             maintenance_tasks.append(asyncio.create_task(search_console.run_loop(
                 job_db, settings.catalogue_maintenance_actor_user_id)))
+            # Weekly tests of search titles and descriptions on card and set pages against holdout pages
+            # (page_improver.py). Quiet unless TCG_PAGE_IMPROVER_ENABLED=true and migration 20261230200000 is applied.
+            from . import page_improver
+            maintenance_tasks.append(asyncio.create_task(page_improver.run_loop(
+                job_db, settings, settings.catalogue_maintenance_actor_user_id)))
             # Plan 31 engine 2: the wanted list (demand per card), nightly (TCG_WANTED_LIST_ENABLED, default on).
             from . import card_demand
             maintenance_tasks.append(asyncio.create_task(card_demand.run_loop(
@@ -785,6 +791,7 @@ def create_app() -> FastAPI:
     app.include_router(shopify_pool_prices_router)
     app.include_router(price_badge_router)
     app.include_router(search_console_router)
+    app.include_router(page_improver_router)
     app.include_router(wanted_router)
     app.include_router(wanted_founder_router)
     app.include_router(blog_founder_router)

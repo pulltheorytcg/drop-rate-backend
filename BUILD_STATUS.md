@@ -1,3 +1,25 @@
+## 30 December 2026 — Wanted list: may count Google showings of a card's price page (branch `claude/charming-hamilton-8ccwyv`; built, OFF; not merged, not deployed; migration not applied)
+
+- **What:** `card_demand.py` can add one more signal to a card's demand score: how many times Google showed that card's price page in the last 30 days (page totals from `tcg.search_console_rows`; no search terms are read). Only cards we do not hold gain from it. Each showing counts half a page view, capped at 10 points, so it can never outweigh two buyers pressing "Want this card".
+- **Why:** Search Console was connected on 30 Dec. A price page Google already shows, with nothing to buy on it, is the clearest sign of what stock to look for.
+- **Switch:** `TCG_WANTED_LIST_GOOGLE_ENABLED` (default off). With it off the read is not made and scores are identical to before.
+- **Migration:** `20261230210000_wanted_list_google_signal.sql` adds one read-only, founders-only function, `tcg_private.search_console_card_impressions(integer)`, granted to `tcg_api`. No table is created or changed.
+- **Fail closed:** the read runs in its own savepoint; a refusal, a missing function or an unreadable answer logs `WANTED_LIST_GOOGLE_SIGNAL_SKIPPED` and the list is built without the signal. Non-integer or negative figures are ignored.
+- **Tests:** `tests/test_wanted_list_google_signal.py` (14).
+- **Not done:** not merged, not deployed, migration not applied, switch off.
+
+## 30 December 2026 — Page improver: weekly tests of search titles and descriptions with holdout pages (branch `claude/charming-hamilton-8ccwyv`; built, OFF; not merged, not deployed; migration not applied)
+
+- **Why:** changes to card and set page titles could be recorded and applied, but nothing chose pages, compared them with untouched pages, or kept or reverted them.
+- **Built (`backend/app/page_improver.py`, `TCG_PAGE_IMPROVER_ENABLED`, default off):** a weekly loop, no AI. It scores due tests, starts new ones on pages Google shows but people rarely click, and gives more pages to wordings that keep winning. 3 card titles, 3 set titles and 2 card descriptions. Founder routes: `GET /api/v1/founder/page-improver` (read only) and `POST …/apply` (confirm `APPLY_PAGE_TESTS`). Rules in plain language: `docs/PAGE_IMPROVER.md`.
+- **Fair comparison:** one page in three is never changed (fixed by its address). Equal windows, 28 days before and 28 after, skipping the first 7 days; the result is measured against the holdouts over the same dates.
+- **Thresholds:** page: 10+ impressions in 28 days, position 3 to 20, under 3% clicks. Test: 3+ pages and 250+ impressions per side. Keep: click rate up 20%+ against the holdouts at about 90% confidence. Clear loss: revert. Otherwise extend once, then revert. Cap 10 pages a week, up to 50 as wordings win (3+ decided, 60%+ kept); retired at 5+ decided with 20% or fewer kept.
+- **Prices (`card_pages.py`):** a stored title holds the token `{price:£0.00}`, filled each night from the page's own price; no price, or older code, means the built text.
+- **Migration `20261230200000_page_improver_tests.sql` (additive):** four private tables and five functions for `tcg_api`, platform admin only. No existing table, constraint or function is altered.
+- **Tests:** `tests/test_page_improver.py` (47); `tests/page_improver_postgres.py` runs the same journey through the real functions, run by hand on a local PostgreSQL 16 (passes), not in CI.
+- **Expect nothing at first:** search data is about 15 impressions a day for the whole site and only began in mid December. No test can start before mid January, and at this traffic none would start then either; the report says so.
+- **Not done:** not merged, not deployed, migration not applied, switch off. No live Search Console or Shopify page was read. The hand-run weekly task's functions are unchanged.
+
 ## 30 December 2026 — Shopify theme: question-and-answer blocks on card and set price pages (published 30 Dec; no backend change)
 
 - **Why:** niche research (30 Dec) found Google's AI answers cite pages that answer the buyer's question in plain text, per exact printing, in pounds. Card and set pages had no questions and no FAQ data.

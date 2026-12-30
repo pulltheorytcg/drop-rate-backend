@@ -337,6 +337,11 @@ OVERRIDE_FIELDS = {CARD_TYPE: {"seo_title", "seo_description", "related"},
                    SET_TYPE: {"seo_title", "seo_description"}}
 SEO_DESCRIPTION_MAX = 320
 _MONEY_RE = re.compile(r"£\s?[\d,]+(?:\.\d{1,2})?")
+# A stored title or description never holds a price figure that could go stale: it holds this token, filled
+# here each night from the page's own price_gbp; with no price the change is skipped and the built text
+# stays. The £0.00 inside is deliberate: code from before this token (a rolled-back deploy) reads it as a
+# price the page does not show and skips the change, so the raw token can never reach a public page.
+PRICE_TOKEN = "{price:£0.00}"
 
 
 def override_map(raw: Any) -> dict[tuple[str, str], dict[str, str]]:
@@ -356,6 +361,19 @@ def _amounts(text: str) -> set[str]:
     return {re.sub(r"\s", "", m) for m in _MONEY_RE.findall(text or "")}
 
 
+def _with_price(text: str, built: Mapping[str, Any]) -> str | None:
+    """The text with the page's own price in place of the token; None when it cannot be filled."""
+    if PRICE_TOKEN in text:
+        try:
+            price = money(round(float(built.get("price_gbp") or 0) * 100))
+        except (TypeError, ValueError, OverflowError):
+            price = ""
+        if not price:
+            return None
+        text = text.replace(PRICE_TOKEN, price)
+    return None if "{" in text or "}" in text else text
+
+
 def checked_override(field: str, value: str, built: Mapping[str, Any],
                      gid_for: Any = None) -> str | None:
     """The value to write, or None when the change is not safe to apply."""
@@ -367,7 +385,9 @@ def checked_override(field: str, value: str, built: Mapping[str, Any],
         gids = [gid_for(h) for h in handles if isinstance(h, str)] if gid_for and isinstance(handles, list) else []
         gids = list(dict.fromkeys(g for g in gids if g))[:RELATED_CARDS]
         return json.dumps(gids) if gids else None
-    text = _text(value)
+    text = _with_price(_text(value), built)
+    if text is None:
+        return None
     if field == "seo_title":
         if not text.endswith(SUFFIX):
             text += SUFFIX
