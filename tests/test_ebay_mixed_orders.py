@@ -198,3 +198,57 @@ def test_an_unplaced_refund_is_held_not_given_to_the_only_recorded_card():
 def test_more_recorded_than_ebay_shows_for_the_card_is_still_held():
     _, result = plan(EbayRefunds("PARTIAL", False, 0, {"b": 1200}, line_ids=BOTH), recorded=50)
     assert result.writes == [] and "more refund" in result.hold_reason and not result.may_be_elsewhere
+
+
+# Seller discounts (multi-buy, coupon, sale). eBay keeps lineItemCost and
+# deliveryCost at the price before the discount and gives the reduction beside it.
+
+def discounted(line, paid):
+    return {**line, "discountedLineItemCost": gbp(paid)}
+
+
+async def recorded_lines(ebay_order):
+    pool = Pool(LINKS, RECORDED)
+    await ebay_sales._record_ebay_order(pool, ebay_order)
+    return [(line["sale_price_minor"], line["shipping_minor"])
+            for line in json.loads(pool.conn.fetchval.call_args.args[3])]
+
+
+@pytest.mark.asyncio
+async def test_a_discounted_card_is_recorded_at_what_the_buyer_paid():
+    assert await recorded_lines(order(discounted(OURS, "4.80"))) == [(480, 290)]
+
+
+@pytest.mark.asyncio
+async def test_postage_is_shared_by_the_price_paid():
+    # 4.80 of 14.40 is a third of the postage; before the discount it was 6.00 of 15.60.
+    assert await recorded_lines(order(discounted(OURS, "4.80"), discounted(BY_HAND, "9.60"))) == [(480, 97)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("empty", [None, {}, {"value": None, "currency": "GBP"}, {"value": "", "currency": "GBP"}])
+async def test_an_order_without_a_discount_is_recorded_as_before(empty):
+    line = {**OURS, "discountedLineItemCost": empty}
+    assert await recorded_lines(order(line)) == await recorded_lines(order(OURS)) == [(600, 290)]
+
+
+@pytest.mark.asyncio
+async def test_a_discounted_price_not_in_pounds_is_refused():
+    line = {**OURS, "discountedLineItemCost": {"value": "4.80", "currency": "USD"}}
+    with pytest.raises(ValueError, match="GBP"):
+        await recorded_lines(order(line))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("discount,postage", [("-1.00", 190), ("1.00", 190), ("-2.90", 0), ("-5.00", 0), (None, 290)])
+async def test_a_postage_discount_is_taken_off(discount, postage):
+    ebay_order = order(OURS)
+    ebay_order["pricingSummary"]["deliveryDiscount"] = {"value": discount, "currency": "GBP"}
+    assert await recorded_lines(ebay_order) == [(600, postage)]
+
+
+def test_ebays_fee_is_shared_by_the_price_paid():
+    lines = order(discounted(OURS, "4.80"), discounted(BY_HAND, "9.60"))
+    assert recorded_fee_share(300, lines, {"a"}) == 100
+    # Only the by-hand item was discounted: the card then carries more of the fee.
+    assert recorded_fee_share(300, order(OURS, discounted(BY_HAND, "6.00")), {"a"}) == 150

@@ -18,7 +18,8 @@ in-memory eBay and an in-memory Shopify); nothing leaves this machine.
    20261202120000 plus the price check in restore_ebay_after_shopify_release);
 7. the same card bought on both channels: one sale, the other refused loudly;
 8. an eBay order that also holds items listed on eBay by hand: Drop Rate's card
-   is recorded and leaves Shopify, the founder is told about the rest.
+   is recorded and leaves Shopify, the founder is told about the rest. A multi-buy
+   discount is taken off what is recorded.
 
 Run in CI by .github/workflows/ebay-channel.yml.
 """
@@ -418,6 +419,17 @@ async def main():
         assert (await ebay_notify("11-020", [mixed], notification_id="n-11-020-again",
                                   by_hand=[("hand-1", 1200, 2)])).status_code == 204
         assert await state(mixed) == sold
+
+        # A 20% multi-buy: the ledger holds what the buyer paid, not the listed price.
+        bargain = await card(store_price=500, ebay_price=600)
+        ebay.orders["11-024"] = world.ebay_order("11-024", [bargain])
+        ebay.orders["11-024"]["lineItems"][0]["discountedLineItemCost"] = {"value": "4.80", "currency": "GBP"}
+        response = await http.post("/api/v1/ebay/order-notifications", headers={"X-EBAY-SIGNATURE": "signed"}, json={
+            "metadata": {"topic": "ORDER_CONFIRMATION"},
+            "notification": {"notificationId": "n-11-024", "data": {"order": {"orderId": "11-024"}}}})
+        assert response.status_code == 204, response.text
+        assert await world.ledger_totals(bargain["item"]) == {
+            "SALE_REVENUE": 480, "SHIPPING_REVENUE": 290, "COMMISSION": -48}
 
         # Nothing of Drop Rate's on the order: accepted, no sale recorded, founder told.
         orders_before = await db.fetchval("select count(*) from tcg.orders")

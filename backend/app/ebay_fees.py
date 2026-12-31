@@ -190,13 +190,29 @@ def _gbp_pence(money: Any) -> int | None:
     return int((amount * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
+def line_paid_amount(line: Any) -> Any:
+    """eBay's amount object for what the buyer paid for one order line.
+
+    ``lineItemCost`` is the price before discounts. When a multi-buy, coupon or
+    other seller discount applies, eBay adds ``discountedLineItemCost``, the
+    price after it (Fulfillment API, getOrder); it is absent otherwise.
+    """
+
+    if not isinstance(line, dict):
+        return None
+    discounted = line.get("discountedLineItemCost")
+    if isinstance(discounted, dict) and discounted.get("value") not in (None, ""):
+        return discounted
+    return line.get("lineItemCost")
+
+
 def recorded_fee_share(total_minor: int, ebay_order: Any, recorded_line_ids: set[str]) -> int | None:
     """The part of eBay's order fee that belongs to the lines Drop Rate recorded.
 
     eBay gives one fee for the whole order. An order can also hold items listed
     on eBay by hand, which Drop Rate does not record; their part of the fee must
     not be charged to the owners of the recorded cards. The total is split over
-    every eBay line by price, as it is between recorded cards. None means the
+    every eBay line by the price paid, as it is between recorded cards. None means the
     share cannot be worked out: the caller records nothing.
     """
 
@@ -208,7 +224,7 @@ def recorded_fee_share(total_minor: int, ebay_order: Any, recorded_line_ids: set
         return None
     if recorded_line_ids == set(ids):
         return total_minor
-    costs = [_gbp_pence(line.get("lineItemCost")) for line in lines]
+    costs = [_gbp_pence(line_paid_amount(line)) for line in lines]
     if any(cost is None for cost in costs) or not any(costs):
         return None
     shares = allocate_minor(total_minor, [int(cost or 0) for cost in costs])

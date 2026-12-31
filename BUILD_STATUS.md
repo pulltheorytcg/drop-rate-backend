@@ -1,3 +1,11 @@
+## 31 December 2026 — Discounted eBay sales recorded at the price paid (branch `fix/ebay-discounted-sales`; not merged, not deployed; no migration)
+
+- **Why:** the app read eBay's price before discounts, so a multi-buy, coupon or sale-event order would have credited the seller, and charged commission, on money the buyer never paid. Found before any discount was run.
+- **Now:** sales use `discountedLineItemCost` when eBay sends it, and postage has `deliveryDiscount` taken off. Postage and eBay's fee are shared over an order by the price paid. Orders without a discount are recorded as before.
+- **Limit:** a card sold for £0.00 ("get one free") is still refused by the ledger and alerted. Do not run that kind of offer on Drop Rate listings.
+- **Tests:** `tests/test_ebay_mixed_orders.py`; journey on PostgreSQL in `tests/cross_channel_sync_postgres.py` (8), run in CI.
+- **Not done:** not merged, not deployed, not seen with a real discounted order.
+
 ## 31 December 2026 — eBay orders that mix Drop Rate cards with items listed by hand (branch `fix/ebay-mixed-orders`; not merged, not deployed; no migration)
 
 - **Why:** some listings in the eBay shop were made by hand, not by Drop Rate. One of those in an order (or a quantity above one) made the whole order fail to record, so a Drop Rate card sold in it stayed for sale on Shopify. Free postage on extra items makes mixed orders more likely. Found by reading the code; every eBay order recorded so far had one line.

@@ -170,6 +170,16 @@ closed completely while two marketplaces each take payment on their own.
 - `tests/test_ebay_channel_schema_drift.py` (the PostgreSQL tests' schema
   matches the production snapshot and the migrations)
 
+## Discounts on eBay (multi-buy, coupon, sale)
+
+eBay keeps `lineItemCost` and `deliveryCost` at the price before a discount. A sale is
+recorded at `discountedLineItemCost` when eBay sends it, and postage has `deliveryDiscount`
+taken off. Commission follows the recorded price, and postage and eBay's fee are shared
+over the order by the price paid.
+
+Do not run "get one free" offers on Drop Rate listings: the ledger refuses a card sold for
+£0.00, so that order fails, raises an alert and is not recorded.
+
 ## An order that also holds items listed on eBay by hand
 
 Not every listing in the eBay shop was made by Drop Rate. A buyer can put both
