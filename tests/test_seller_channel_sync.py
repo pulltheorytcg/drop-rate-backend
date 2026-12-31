@@ -81,7 +81,8 @@ async def test_shared_order_passes_exact_allocations_to_atomic_database_handler(
     import json
     monkeypatch.setattr(ebay_sales, "get_settings", lambda: SimpleNamespace(ebay_shared_store_owner_id=str(uuid4())))
     result = {"action": "EBAY_ORDER_RECORDED", "inventory_ids": ["one", "two"]}
-    conn = SimpleNamespace(fetchval=AsyncMock(return_value=result))
+    links = [{"listing_id": "listing-a", "sku": "A"}, {"listing_id": "listing-b", "sku": "B"}]
+    conn = SimpleNamespace(fetchval=AsyncMock(return_value=result), fetch=AsyncMock(return_value=links))
     class Pool:
         @asynccontextmanager
         async def acquire(self):

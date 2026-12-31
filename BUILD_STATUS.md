@@ -1,3 +1,13 @@
+## 31 December 2026 — eBay orders that mix Drop Rate cards with items listed by hand (branch `fix/ebay-mixed-orders`; not merged, not deployed; no migration)
+
+- **Why:** some listings in the eBay shop were made by hand, not by Drop Rate. One of those in an order (or a quantity above one) made the whole order fail to record, so a Drop Rate card sold in it stayed for sale on Shopify. Free postage on extra items makes mixed orders more likely. Found by reading the code; every eBay order recorded so far had one line.
+- **Now:** Drop Rate's cards on the order are recorded and leave Shopify and Whatnot as normal. The rest is reported to the founder, one item per order (`EBAY_UNMANAGED_ORDER_LINES`). An order with nothing of Drop Rate's is accepted, reported and records no sale.
+- **Money:** a recorded card gets only its share, by price, of the order's postage and eBay fee. A refund on a by-hand item is not taken from the card. A refund eBay does not place is held for the founder; dismissing it means it was for the other item.
+- **Still refused and alerted:** a double sale, a Drop Rate SKU under a listing number we do not hold, and more than one of a single physical card.
+- **Also:** a database refusal while recording an eBay order now marks the notification FAILED and alerts the founder. Before, it did neither.
+- **Tests:** `tests/test_ebay_mixed_orders.py`; journeys on PostgreSQL in `tests/cross_channel_sync_postgres.py` (8) and `tests/ebay_refunds_postgres.py` (R15), run in CI.
+- **Not done:** not merged, not deployed, not seen with a real mixed order. Details: `docs/EBAY_FEES_AND_CHANNEL_SYNC.md`.
+
 ## 30 December 2026 — Untracked 2nd Class postage for small UK orders (branch `claude/charming-hamilton-8ccwyv`; built, OFF; not merged, not deployed; no migration)
 
 - **Why:** the owner approved a cheaper UK option at checkout for orders under £10: "Royal Mail 2nd Class Large Letter, untracked (2 to 3 working days)", £1.55. Until now the backend would still buy a tracked label for such an order and tell the seller to post tracked.

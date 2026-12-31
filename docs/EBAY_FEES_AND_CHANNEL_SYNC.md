@@ -169,3 +169,36 @@ closed completely while two marketplaces each take payment on their own.
 - `tests/test_ebay_fee_recording.py` (reading eBay's figure, defaults, worked examples)
 - `tests/test_ebay_channel_schema_drift.py` (the PostgreSQL tests' schema
   matches the production snapshot and the migrations)
+
+## An order that also holds items listed on eBay by hand
+
+Not every listing in the eBay shop was made by Drop Rate. A buyer can put both
+kinds in one order, so each eBay order line is sorted first
+(`ebay_sales._split_managed_ebay_lines`):
+
+- **Drop Rate's:** its listing number or SKU has ever been linked in
+  `tcg.ebay_inventory_links`, whatever the state now. Recorded exactly as
+  before, so a double sale, a listing number we do not hold, or more than one
+  of a single physical card is still refused and alerted.
+- **Listed by hand:** any other line. Nothing is recorded for it. The founder
+  gets one `EBAY_UNMANAGED_ORDER_LINES` item per order naming what it was.
+- **Nothing of Drop Rate's on the order:** no sale is recorded, the
+  notification is accepted, and the same item is raised.
+
+Money on a mixed order. Only the recorded cards' part is used:
+
+- **Postage and eBay's fee** are shared by price over every line on the order.
+  If the fee cannot be shared (a line or price is unreadable), it is left for a
+  person. The founder's manual fee route takes the figure it is given, so enter
+  only the recorded cards' part there.
+- **A refund eBay puts against a by-hand line** is ignored.
+- **A refund eBay does not place** is never assumed to be the recorded card's.
+  It opens `EBAY_REFUND_NEEDS_REVIEW`, which holds the money. Put it against the
+  card if it was the card's; dismiss the item if it was not. A dismissal stands
+  until eBay's refund figures change.
+
+The read-only shipping fulfilment preview still reports
+`REMOTE_LOCAL_ORDER_LINES_MISMATCH` for a mixed order. It sends nothing to eBay.
+
+A database refusal while recording an order now marks the notification FAILED
+and raises `EBAY_ORDER_NOT_RECORDED`; before, it left no alert.

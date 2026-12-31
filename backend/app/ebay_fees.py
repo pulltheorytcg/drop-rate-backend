@@ -175,16 +175,44 @@ def ebay_refund_state(order: Any) -> str:
 def fee_value_minor(order: Any) -> int | None:
     """eBay's current ``totalMarketplaceFee`` in pence, whatever the order state; None if absent or unusable."""
 
-    fee = order.get("totalMarketplaceFee") if isinstance(order, dict) else None
-    if not isinstance(fee, dict) or str(fee.get("currency") or "").upper() != "GBP":
+    return _gbp_pence(order.get("totalMarketplaceFee") if isinstance(order, dict) else None)
+
+
+def _gbp_pence(money: Any) -> int | None:
+    if not isinstance(money, dict) or str(money.get("currency") or "").upper() != "GBP":
         return None
     try:
-        amount = Decimal(str(fee.get("value")))
+        amount = Decimal(str(money.get("value")))
     except (InvalidOperation, TypeError, ValueError):
         return None
     if not amount.is_finite() or amount < 0:
         return None
     return int((amount * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def recorded_fee_share(total_minor: int, ebay_order: Any, recorded_line_ids: set[str]) -> int | None:
+    """The part of eBay's order fee that belongs to the lines Drop Rate recorded.
+
+    eBay gives one fee for the whole order. An order can also hold items listed
+    on eBay by hand, which Drop Rate does not record; their part of the fee must
+    not be charged to the owners of the recorded cards. The total is split over
+    every eBay line by price, as it is between recorded cards. None means the
+    share cannot be worked out: the caller records nothing.
+    """
+
+    lines = ebay_order.get("lineItems") if isinstance(ebay_order, dict) else None
+    if not isinstance(lines, list) or not lines or not recorded_line_ids:
+        return None
+    ids = [str(line.get("lineItemId") or "").strip() if isinstance(line, dict) else "" for line in lines]
+    if "" in ids or len(set(ids)) != len(ids) or not recorded_line_ids <= set(ids):
+        return None
+    if recorded_line_ids == set(ids):
+        return total_minor
+    costs = [_gbp_pence(line.get("lineItemCost")) for line in lines]
+    if any(cost is None for cost in costs) or not any(costs):
+        return None
+    shares = allocate_minor(total_minor, [int(cost or 0) for cost in costs])
+    return sum(share for line_id, share in zip(ids, shares) if line_id in recorded_line_ids)
 
 
 def read_order_fee(order: Any) -> EbayOrderFee:
@@ -226,9 +254,13 @@ async def apply_order_fee(
     order_id: UUID,
     ebay_order_id: str,
     fee_minor: int,
+    ebay_order: Any,
     dry_run: bool = False,
 ) -> dict[str, Any]:
     """Split one order's eBay fee across its sold lines inside the caller's transaction.
+
+    ``fee_minor`` is eBay's fee for the whole order; only the recorded lines'
+    share of it is used (``recorded_fee_share``).
 
     Returns a dict with ``status``: RECORDED, WOULD_RECORD (dry run),
     ALREADY_RECORDED, REVIEW or NOT_FOUND. Only RECORDED writes anything.
@@ -277,6 +309,10 @@ async def apply_order_fee(
         return review("eBay order number does not match the recorded sale")
     if any(row["ebay_line_item_id"] is None or row["ebay_order_id"] != ebay_order_id for row in rows):
         return review("A sold line has no eBay line reference")
+    share = recorded_fee_share(fee_minor, ebay_order, {str(row["ebay_line_item_id"]) for row in rows})
+    if not share:
+        return review("eBay's fee could not be split between the recorded cards and the rest of the order")
+    fee_minor = base["ebay_fee_minor"] = share
 
     recorded_total = sum(int(row["recorded_fee_minor"]) for row in rows)
     confirmed = [row for row in rows if row["fees_reconciled_at"] is not None]
@@ -457,7 +493,8 @@ async def record_fee_for_order(
     async with user_connection(pool, actor_user_id, request_id) as connection:
         await require_platform_admin(connection)
         return await apply_order_fee(connection, order_id=order_id, ebay_order_id=ebay_order_id,
-                                     fee_minor=int(fee.amount_minor or 0), dry_run=dry_run)
+                                     fee_minor=int(fee.amount_minor or 0), ebay_order=ebay_order,
+                                     dry_run=dry_run)
 
 
 CHECKS_READY_SQL = "select to_regclass('tcg.ebay_fee_checks') is not null"
@@ -743,7 +780,11 @@ async def recheck_order_fee(connection: Any, *, order_id: UUID, ebay_order: Any)
     fee = read_order_fee(ebay_order)
     if fee.status != "KNOWN":
         return {**base, "status": fee.status, "reason": fee.reason}
-    new_total = int(fee.amount_minor or 0)
+    new_total = recorded_fee_share(int(fee.amount_minor or 0), ebay_order,
+                                   {str(row["ebay_line_item_id"] or "") for row in rows})
+    if not new_total:
+        return {**base, "status": "REVIEW",
+                "reason": "eBay's fee could not be split between the recorded cards and the rest of the order"}
     base.update({"recorded_fee_minor": recorded, "ebay_fee_minor": new_total})
     if new_total == recorded:
         return {**base, "status": "UNCHANGED", "reason": "eBay's fee is unchanged"}

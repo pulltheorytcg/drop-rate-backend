@@ -16,7 +16,9 @@ in-memory eBay and an in-memory Shopify); nothing leaves this machine.
 6. a cancelled Shopify order puts the eBay listing back
    (FAILED on main for every fee-priced listing; fixed by migration
    20261202120000 plus the price check in restore_ebay_after_shopify_release);
-7. the same card bought on both channels: one sale, the other refused loudly.
+7. the same card bought on both channels: one sale, the other refused loudly;
+8. an eBay order that also holds items listed on eBay by hand: Drop Rate's card
+   is recorded and leaves Shopify, the founder is told about the rest.
 
 Run in CI by .github/workflows/ebay-channel.yml.
 """
@@ -163,8 +165,8 @@ async def main():
                 store.add(made)
             return made
 
-        async def ebay_notify(order_id, cards, notification_id=None):
-            ebay.orders[order_id] = world.ebay_order(order_id, cards)
+        async def ebay_notify(order_id, cards, notification_id=None, by_hand=()):
+            ebay.orders[order_id] = world.ebay_order(order_id, cards, by_hand=by_hand)
             body = {"metadata": {"topic": "ORDER_CONFIRMATION"},
                     "notification": {"notificationId": notification_id or f"n-{order_id}",
                                      "data": {"order": {"orderId": order_id}}}}
@@ -388,6 +390,60 @@ async def main():
             "select count(*) from tcg.financial_ledger_entries le join tcg.order_items oi on oi.id=le.order_item_id "
             "where oi.inventory_id=$1 and le.entry_type='SALE_REVENUE'", ten["item"]) == 1
         print(f"7 same card on both channels: one sale ({winners[0]} won the race), the other refused and alerted")
+
+        # 8. One eBay order: a Drop Rate card and two of something listed on eBay by hand.
+        async def told(order_id, status="OPEN"):
+            row = await db.fetchrow(
+                "select detail,metadata from tcg.action_required_items where code='EBAY_UNMANAGED_ORDER_LINES' "
+                "and status=$2 and metadata->>'order_reference'=$1", order_id, status)
+            return dict(row) if row else None
+
+        mixed = await card(store_price=500, ebay_price=600)
+        response = await ebay_notify("11-020", [mixed], by_hand=[("hand-1", 1200, 2)])
+        assert response.status_code == 204, response.text
+        sold = await state(mixed)
+        assert (sold["status"], sold["ebay"], sold["shopify"], sold["sales"]) == ("SOLD", "SOLD", "SOLD", 1), sold
+        assert store.quantity[mixed["shopify"]["inventory_item"]] == 0
+        assert store.status[mixed["shopify"]["product"]] == "DRAFT"
+        assert await ebay_event("n-11-020") == "PROCESSED"
+        # Postage of 2.90 shared by price over the whole order: a third is this card's.
+        assert await world.ledger_totals(mixed["item"]) == {
+            "SALE_REVENUE": 600, "SHIPPING_REVENUE": 97, "COMMISSION": -60}
+        alert = await told("11-020")
+        assert "2 x Item hand-1 (SKU DR-hand-1)" in alert["detail"], alert
+        assert alert["metadata"]["whole_order"] is False and len(alert["metadata"]["lines"]) == 1
+        assert await db.fetchval("select count(*) from tcg.order_items oi join tcg.orders o on o.id=oi.order_id "
+                                 "where o.source_reference='11-020'") == 1
+        # eBay telling us again under a new id changes nothing.
+        assert (await ebay_notify("11-020", [mixed], notification_id="n-11-020-again",
+                                  by_hand=[("hand-1", 1200, 2)])).status_code == 204
+        assert await state(mixed) == sold
+
+        # Nothing of Drop Rate's on the order: accepted, no sale recorded, founder told.
+        orders_before = await db.fetchval("select count(*) from tcg.orders")
+        response = await ebay_notify("11-021", [], by_hand=[("hand-2", 900, 1)])
+        assert response.status_code == 204, response.text
+        assert await db.fetchval("select count(*) from tcg.orders") == orders_before
+        assert (await told("11-021"))["metadata"]["whole_order"] is True
+        assert await ebay_event("n-11-021") == "PROCESSED"
+
+        # A double sale is still refused loudly when the order also has a by-hand item.
+        response = await ebay_notify("11-022", [mixed], by_hand=[("hand-3", 900, 1)])
+        assert response.status_code == 409 and await ebay_event("n-11-022") == "FAILED"
+        assert (await state(mixed))["sales"] == 1
+
+        # A Drop Rate SKU under a listing number we do not hold is refused and alerted, not waved through.
+        unknown = await card()
+        ebay.orders["11-023"] = world.ebay_order("11-023", [unknown])
+        ebay.orders["11-023"]["lineItems"][0].update(legacyItemId="listing-not-saved", sku=f"INV-EC-{unknown['tag']}")
+        response = await http.post("/api/v1/ebay/order-notifications", headers={"X-EBAY-SIGNATURE": "signed"}, json={
+            "metadata": {"topic": "ORDER_CONFIRMATION"},
+            "notification": {"notificationId": "n-11-023", "data": {"order": {"orderId": "11-023"}}}})
+        assert response.status_code == 502, response.text
+        assert await ebay_event("n-11-023") == "FAILED" and await alerts("EBAY_ORDER_NOT_RECORDED") == 1
+        assert (await state(unknown))["sales"] == 0 and await told("11-023") is None
+        print("8 mixed eBay order: Drop Rate's card sold and off Shopify, by-hand items reported; wholly by-hand "
+              "order accepted; double sale and unknown listing number still refused")
 
         await http.aclose()
         print("Cross-channel sync PostgreSQL: eBay->Shopify, Shopify->eBay, cancel restore, failures, "

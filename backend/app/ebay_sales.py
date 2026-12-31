@@ -13,6 +13,7 @@ from html import escape
 from typing import Annotated, Any
 from uuid import UUID
 
+import asyncpg
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
@@ -27,6 +28,7 @@ from .channel_alerts import (
     EBAY_ORDER_CONFLICT,
     EBAY_ORDER_NOT_RECORDED,
     EBAY_SALE_SHOPIFY_NOT_UPDATED,
+    EBAY_UNMANAGED_ORDER_LINES,
     clear_channel_alert,
     raise_channel_alert,
 )
@@ -1484,7 +1486,7 @@ def _notification_order_id(payload: dict[str, Any]) -> str:
     return order_id
 
 
-def _order_line_rows(order: dict[str, Any]) -> list[dict[str, Any]]:
+def _order_line_rows(order: dict[str, Any], *, single_unit: bool = True) -> list[dict[str, Any]]:
     lines = order.get("lineItems")
     if not isinstance(lines, list) or not lines:
         raise ValueError("eBay order has no line items")
@@ -1500,7 +1502,9 @@ def _order_line_rows(order: dict[str, Any]) -> list[dict[str, Any]]:
         line_item_id = str(line.get("lineItemId") or "").strip()
         quantity = int(line.get("quantity") or 0)
         money = line.get("lineItemCost")
-        if not listing_id or not line_item_id or quantity != 1 or not isinstance(money, dict):
+        if not listing_id or not line_item_id or quantity < 1 or not isinstance(money, dict):
+            raise ValueError("eBay order line is missing its listing, line, quantity or price")
+        if single_unit and quantity != 1:
             raise ValueError("eBay v1 requires one physical unit per order line")
         rows.append({
             "listing_id": listing_id,
@@ -1527,11 +1531,73 @@ def _allocate_minor(total: int, weights: list[int]) -> list[int]:
     return raw
 
 
+async def _split_managed_ebay_lines(
+    pool: Any, order: dict[str, Any], rows: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(lines Drop Rate manages, lines it does not) for one eBay order.
+
+    A line is Drop Rate's when its listing has EVER been linked, in any state,
+    so a double sale still fails loudly. The SKU counts too: a listing that
+    sells before its number is saved, or an earlier listing of a relisted card,
+    is then refused and alerted rather than waved through as not ours. Anything
+    else was listed on eBay by hand; it is skipped, not a reason to leave the
+    order's Drop Rate cards on sale elsewhere (as Shopify orders already do).
+    """
+
+    details = {str(line.get("lineItemId") or "").strip(): line for line in order["lineItems"]}
+    skus = {line_id: str(line.get("sku") or "").strip() for line_id, line in details.items()}
+    async with pool.acquire() as connection:
+        links = await connection.fetch(
+            """
+            select listing_id, sku from tcg.ebay_inventory_links
+            where listing_id = any($1::text[]) or sku = any($2::text[])
+            """,
+            [row["listing_id"] for row in rows], [sku for sku in skus.values() if sku],
+        )
+    listing_ids = {str(link["listing_id"]) for link in links if link["listing_id"]}
+    linked_skus = {str(link["sku"]) for link in links if link["sku"]}
+    managed: list[dict[str, Any]] = []
+    unmanaged: list[dict[str, Any]] = []
+    for row in rows:
+        sku = skus[row["line_item_id"]]
+        if row["listing_id"] in listing_ids or sku in linked_skus:
+            managed.append(row)
+            continue
+        title = " ".join(str(details[row["line_item_id"]].get("title") or "").split())[:200]
+        unmanaged.append({**row, "sku": sku or None, "title": title or None})
+    return managed, unmanaged
+
+
+async def _flag_unmanaged_ebay_lines(pool: Any, order_id: str, result: dict[str, Any]) -> None:
+    """One founder alert per order naming what Drop Rate does not manage. Never raises."""
+
+    lines = result.get("unmanaged_lines")
+    if not lines:
+        return
+    whole_order = not result.get("inventory_ids")
+    logger.warning("EBAY_UNMANAGED_ORDER_LINES order=%s lines=%s whole_order=%s", order_id, len(lines), whole_order)
+    names = "; ".join(
+        f"{line['quantity']} x {line['title'] or 'eBay listing ' + line['listing_id']}"
+        + (f" (SKU {line['sku']})" if line["sku"] else "")
+        for line in lines[:10])
+    more = f"; and {len(lines) - 10} more" if len(lines) > 10 else ""
+    await raise_channel_alert(
+        pool, EBAY_UNMANAGED_ORDER_LINES, order_id,
+        metadata={"whole_order": whole_order, "lines": lines}, extra_detail=f"Items: {names}{more}.")
+
+
 async def _record_ebay_order(pool: Any, order: dict[str, Any]) -> dict[str, Any]:
+    """Record the order's Drop Rate cards as sold.
+
+    ``unmanaged_lines`` is added to the result when the order also has items
+    Drop Rate does not manage. An order with nothing of Drop Rate's records
+    nothing and returns ``UNMANAGED_ORDER``.
+    """
+
     order_id = str(order.get("orderId") or "").strip()
     if not order_id:
         raise ValueError("eBay order response is missing orderId")
-    lines = _order_line_rows(order)
+    lines = _order_line_rows(order, single_unit=False)
     pricing = order.get("pricingSummary")
     delivery = pricing.get("deliveryCost") if isinstance(pricing, dict) else None
     shipping_total = (
@@ -1541,6 +1607,22 @@ async def _record_ebay_order(pool: Any, order: dict[str, Any]) -> dict[str, Any]
     shipping_allocations = _allocate_minor(
         shipping_total, [line["sale_price_minor"] for line in lines]
     )
+    # Postage is shared over the whole order first, so the recorded cards are
+    # credited only with their own part of it.
+    lines = [{**line, "shipping_minor": shipping_allocations[index]} for index, line in enumerate(lines)]
+    managed, unmanaged = await _split_managed_ebay_lines(pool, order, lines)
+    if not managed:
+        return {"action": "UNMANAGED_ORDER", "order_id": None, "inventory_ids": [], "unmanaged_lines": unmanaged}
+    if any(line["quantity"] != 1 for line in managed):
+        # A Drop Rate listing is one physical card; more than one sold is a fault.
+        raise ValueError("eBay v1 requires one physical unit per order line")
+    result = await _record_managed_ebay_lines(pool, order, order_id, managed)
+    return {**result, "unmanaged_lines": unmanaged} if unmanaged else result
+
+
+async def _record_managed_ebay_lines(
+    pool: Any, order: dict[str, Any], order_id: str, lines: list[dict[str, Any]],
+) -> dict[str, Any]:
     created_at = str(order.get("creationDate") or "").strip()
     try:
         placed_at = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
@@ -1551,11 +1633,10 @@ async def _record_ebay_order(pool: Any, order: dict[str, Any]) -> dict[str, Any]
     # A backend-only database function resolves ownership and commits all lines
     # atomically, preserving the existing commission triggers and replay guard.
     if get_settings().ebay_shared_store_owner_id:
-        shared_lines = [{**line, "shipping_minor": shipping_allocations[index]} for index, line in enumerate(lines)]
         async with pool.acquire() as connection:
             result = await connection.fetchval(
                 "select tcg.record_shared_ebay_order($1,$2,$3::jsonb)",
-                order_id, placed_at, json.dumps(shared_lines),
+                order_id, placed_at, json.dumps(lines),
             )
         if result["action"] == "CHANNEL_CONFLICT":
             raise EbayChannelConflict(UUID(result["link_id"]), result["state"])
@@ -1631,7 +1712,7 @@ async def _record_ebay_order(pool: Any, order: dict[str, Any]) -> dict[str, Any]
                 order_id, order_id, placed_at,
             )
             inventory_ids: list[str] = []
-            for index, line in enumerate(lines):
+            for line in lines:
                 link = by_listing[line["listing_id"]]
                 item = await connection.fetchrow(
                     """
@@ -1676,7 +1757,7 @@ async def _record_ebay_order(pool: Any, order: dict[str, Any]) -> dict[str, Any]
                     line["sale_price_minor"],
                     f"ebay:{order_id}:{line['line_item_id']}:sale",
                 )
-                shipping_share = shipping_allocations[index]
+                shipping_share = line["shipping_minor"]
                 if shipping_share:
                     await connection.execute(
                         """
@@ -2035,6 +2116,7 @@ async def ebay_order_notification(
     try:
         order = await client.get_order(order_id)
         result = await _record_ebay_order(request.app.state.db_pool, order)
+        await _flag_unmanaged_ebay_lines(request.app.state.db_pool, order_id, result)
         await _zero_shopify_for_ebay_sale(
             request.app.state.db_pool, result["inventory_ids"]
         )
@@ -2066,7 +2148,7 @@ async def ebay_order_notification(
             status_code=409,
             detail="eBay order conflicts with an already reserved or sold physical item; Action Required",
         ) from exc
-    except (EbaySellApiError, ShopifyApiError, ValueError) as exc:
+    except (EbaySellApiError, ShopifyApiError, ValueError, asyncpg.PostgresError) as exc:
         async with request.app.state.db_pool.acquire() as connection:
             await connection.execute(
                 """
@@ -2081,8 +2163,11 @@ async def ebay_order_notification(
         # a card is never left for sale on Shopify without anyone knowing.
         if isinstance(exc, ShopifyApiError):
             await raise_channel_alert(request.app.state.db_pool, EBAY_SALE_SHOPIFY_NOT_UPDATED, order_id)
-        elif isinstance(exc, ValueError):
+        elif isinstance(exc, (ValueError, asyncpg.PostgresError)):
             await raise_channel_alert(request.app.state.db_pool, EBAY_ORDER_NOT_RECORDED, order_id)
+        if isinstance(exc, asyncpg.PostgresError):
+            logger.error("EBAY_ORDER_DATABASE_ERROR order=%s type=%s", order_id, type(exc).__name__)
+            raise HTTPException(status_code=502, detail="eBay order could not be recorded") from exc
         raise HTTPException(
             status_code=502 if getattr(exc, "retryable", False) else 409,
             detail=str(getattr(exc, "detail", str(exc))),
