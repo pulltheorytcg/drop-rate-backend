@@ -12,6 +12,7 @@ webhooks and the funds release use).
 """
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -25,6 +26,9 @@ log = logging.getLogger(__name__)
 EBAY_ORDER_CONFLICT = "EBAY_ORDER_CONFLICT"
 EBAY_SALE_SHOPIFY_NOT_UPDATED = "EBAY_SALE_SHOPIFY_NOT_UPDATED"
 EBAY_ORDER_NOT_RECORDED = "EBAY_ORDER_NOT_RECORDED"
+# Something on an eBay order has no Drop Rate listing behind it (listed on eBay
+# by hand). The order's Drop Rate cards are recorded as normal.
+EBAY_UNMANAGED_ORDER_LINES = "EBAY_UNMANAGED_ORDER_LINES"
 SHOPIFY_SALE_EBAY_NOT_UPDATED = "SHOPIFY_SALE_EBAY_NOT_UPDATED"
 # eBay fee pass (ebay_fees.py).
 EBAY_FEE_NOT_RECORDED = "EBAY_FEE_NOT_RECORDED"
@@ -147,6 +151,15 @@ _ALERTS: dict[str, tuple[str, str, str, str]] = {
         "eBay order {reference} could not be recorded",
         "Drop Rate could not record this eBay order (it may contain a listing Drop Rate does not manage).",
         "Open the order on eBay and check which card sold.",
+    ),
+    EBAY_UNMANAGED_ORDER_LINES: (
+        "MEDIUM",
+        "eBay order {reference}: includes items Drop Rate does not manage",
+        "A buyer paid for something with no Drop Rate listing behind it (listed on eBay by hand). No owner was "
+        "credited for it and no Drop Rate stock changed. Any Drop Rate cards on the same order were recorded "
+        "as sold.",
+        "Open the order on eBay and post these items with the rest of the order. If the same item is also for "
+        "sale anywhere else, take it down there.",
     ),
     SHOPIFY_SALE_EBAY_NOT_UPDATED: (
         "HIGH",
@@ -271,7 +284,8 @@ def _actor() -> UUID | None:
     return UUID(str(actor)) if actor else None
 
 
-async def raise_channel_alert(pool: Any, code: str, reference: str, *, metadata: dict[str, Any] | None = None) -> bool:
+async def raise_channel_alert(pool: Any, code: str, reference: str, *, metadata: dict[str, Any] | None = None,
+                              extra_detail: str = "") -> bool:
     """Open (or refresh) the alert. Returns True if it was written."""
 
     try:
@@ -289,7 +303,7 @@ async def raise_channel_alert(pool: Any, code: str, reference: str, *, metadata:
                 connection, owner_id=owner_id, category="CHANNEL", code=code, entity_type="ORDER",
                 entity_id=uuid5(NAMESPACE_URL, f"channel-order:{code}:{reference}"),
                 dedupe_key=_dedupe_key(code, reference), title=title.format(reference=reference),
-                detail=detail, recommended_action=action, severity=severity,
+                detail=f"{detail} {extra_detail}".strip(), recommended_action=action, severity=severity,
                 metadata={"order_reference": reference, **(metadata or {})})
         return True
     except Exception as exc:  # noqa: BLE001 - alerting must never mask the original failure
@@ -331,6 +345,20 @@ async def upsert_channel_alert_in_transaction(connection: Any, code: str, refere
         dedupe_key=_dedupe_key(code, reference), title=title.format(reference=reference),
         detail=detail, recommended_action=action, severity=severity,
         metadata={"order_reference": reference, **(metadata or {})})
+
+
+async def dismissed_channel_alert_metadata(connection: Any, code: str, reference: str) -> dict[str, Any] | None:
+    """What the alert said when the founder dismissed it; None unless it is dismissed now."""
+
+    owner_id = await _admin_owner(connection)
+    if owner_id is None:
+        raise PermissionError("Channel alerts need a platform-admin actor")
+    metadata = await connection.fetchval(
+        "select metadata from tcg.action_required_items where owner_id=$1 and dedupe_key=$2 and status='DISMISSED'",
+        owner_id, _dedupe_key(code, reference))
+    if isinstance(metadata, str):
+        metadata = json.loads(metadata)
+    return metadata if isinstance(metadata, dict) else None
 
 
 async def resolve_channel_alert_in_transaction(connection: Any, code: str, reference: str,

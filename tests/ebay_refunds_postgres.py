@@ -31,6 +31,10 @@ R12 order-level and line-level refunds that differ: the named line recorded,
 R13 part refund before the fee: fee recorded, released; a refund after the
     fee re-read window is found by the refund watch
 R14 a hold that writes no refund rows waits for a release holding the lock
+R15 an order that also holds an item listed on eBay by hand: the card pays only
+    its share of eBay's fee (first reading and a changed figure); a refund eBay
+    names on the other item is not the card's; one eBay does not place is held
+    until the founder dismisses it, and a further refund opens the hold again
 
 Run in CI by .github/workflows/ebay-channel.yml.
 """
@@ -88,11 +92,11 @@ async def main():
             finally:
                 await db.execute("select set_config('tcg.user_id','',false)")
 
-        async def sell(*cards_spec, fee="1.40", w=world):
+        async def sell(*cards_spec, fee="1.40", w=world, by_hand=()):
             cards = [await w.card(owner, store_price=price - 100, ebay_price=price, on_shopify=False)
                      for owner, price in cards_spec]
             ebay_id = f"27-{uuid4().hex[:12]}"
-            order = w.ebay_order(ebay_id, cards, fee=fee)
+            order = w.ebay_order(ebay_id, cards, fee=fee, by_hand=by_hand)
             ebay.orders[ebay_id] = order
             result = await ebay_sales._record_ebay_order(pool, order)
             assert result["action"] == "EBAY_ORDER_RECORDED", result
@@ -546,6 +550,62 @@ async def main():
         out = await asyncio.wait_for(task, timeout=30)
         assert out["status"] == "NEEDS_REVIEW" and out["writes"] == [], out
         print("R14 a hold with no refund rows waits for a release already holding the line's lock")
+
+        # R15: the order also holds an item listed on eBay by hand, at twice the card's price.
+        async def fee_of(sale):
+            return -sum(r["amount_minor"] for r in await ledger(sale.items[0], "PLATFORM_FEE"))
+
+        mixed = await sell((seller, 600), fee="3.00", by_hand=[("hand-1", 1200, 1)])
+        await ready_for_release(mixed, deliver=False)
+        assert await fee_of(mixed) == 100  # a third of 3.00, not all of it
+
+        async def recheck(sale):
+            async with user_connection(pool, admin, "recheck") as connection:
+                return await ebay_fees.recheck_order_fee(connection, order_id=sale.order, ebay_order=sale.ebay)
+
+        assert (await recheck(mixed))["status"] == "UNCHANGED"
+        mixed.ebay["totalMarketplaceFee"]["value"] = "3.60"
+        assert (await recheck(mixed))["status"] == "ADJUSTED" and await fee_of(mixed) == 120
+        assert (await recheck(mixed))["status"] == "UNCHANGED"
+
+        # eBay names the other item: nothing is taken from the card and nothing is held.
+        mixed.ebay["orderPaymentStatus"] = "PARTIALLY_REFUNDED"
+        mixed.ebay["lineItems"][1]["refunds"] = [{"amount": gbp(1200)}]
+        mixed.ebay["paymentSummary"] = {"refunds": [{"amount": gbp(1200), "refundStatus": "REFUNDED"}]}
+        out = await sync(mixed)
+        assert out["status"] == "ALREADY_RECORDED" and out["writes"] == [], out
+        assert await refunded(mixed.items[0]) == 0
+        assert not await open_alerts(channel_alerts.EBAY_REFUND_NEEDS_REVIEW, mixed.order)
+
+        # eBay does not say which item: never assumed to be the only recorded card.
+        unsure = await sell((seller, 600), fee="3.00", by_hand=[("hand-2", 1200, 1)])
+        await ready_for_release(unsure)
+        unsure.ebay["orderPaymentStatus"] = "PARTIALLY_REFUNDED"
+        unsure.ebay["paymentSummary"] = {"refunds": [{"amount": gbp(200), "refundStatus": "REFUNDED"}]}
+        assert (await sync(unsure))["status"] == "NEEDS_REVIEW" and await refunded(unsure.items[0]) == 0
+        await funds_release.release_due_funds(pool, admin)
+        assert not await released(unsure.items[0])
+        # What the founder's Dismiss button writes (action_required.action_required_decision).
+        await as_admin("update tcg.action_required_items set status='DISMISSED',resolved_at=clock_timestamp(),"
+                       "resolved_by_user_id=$3,version=version+1 where code=$1 and metadata->>'order_id'=$2",
+                       channel_alerts.EBAY_REFUND_NEEDS_REVIEW, str(unsure.order), admin)
+        for _ in range(2):  # the dismissal stands on every later read
+            assert (await sync(unsure))["status"] == "ALREADY_RECORDED"
+        assert not await open_alerts(channel_alerts.EBAY_REFUND_NEEDS_REVIEW, unsure.order)
+        unsure.ebay["paymentSummary"]["refunds"].append({"amount": gbp(50), "refundStatus": "REFUNDED"})
+        assert (await sync(unsure))["status"] == "NEEDS_REVIEW"  # a further refund is a new question
+        assert await open_alerts(channel_alerts.EBAY_REFUND_NEEDS_REVIEW, unsure.order)
+
+        # The whole order refunded, eBay keeping 0.90 of 3.00: the card's third of what was kept.
+        gone = await sell((seller, 600), fee="3.00", by_hand=[("hand-3", 1200, 1)])
+        await ready_for_release(gone, deliver=False)
+        gone.ebay["orderPaymentStatus"] = "FULLY_REFUNDED"
+        gone.ebay["totalMarketplaceFee"]["value"] = "0.90"
+        out = await sync(gone)
+        assert out["status"] == "RECORDED" and out["full"] is True, out
+        assert await refunded(gone.items[0]) == 600 and await fee_of(gone) == 30
+        print("R15 mixed order: the card pays only its share of eBay's fee; a refund on the by-hand item is not "
+              "the card's; an unplaced refund is held until the founder dismisses it")
 
         print("eBay refunds PostgreSQL: cancellation, full before/after release, part with/without line detail, "
               "replay, race, seller and founder lines, release and payout hold passed")

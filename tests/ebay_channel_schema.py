@@ -206,7 +206,7 @@ class World:
         return {"item": item, "listing": listing, "offer": f"offer-{tag}", "tag": tag, "shopify": shopify,
                 "owner": owner, "store_price": store_price, "ebay_price": ebay_price}
 
-    def ebay_order(self, order_id: str, cards, *, postage="2.90", fee=None, payment="PAID"):
+    def ebay_order(self, order_id: str, cards, *, postage="2.90", fee=None, payment="PAID", by_hand=()):
         order = {
             "orderId": order_id, "creationDate": "2026-12-01T10:00:00.000Z", "orderPaymentStatus": payment,
             "pricingSummary": {"deliveryCost": {"value": postage, "currency": "GBP"}},
@@ -216,6 +216,11 @@ class World:
         }
         if fee is not None:
             order["totalMarketplaceFee"] = {"value": fee, "currency": "GBP"}
+        # Items listed on eBay by hand: (line id, price in pence, quantity). Drop Rate has no link for them.
+        order["lineItems"] += [
+            {"legacyItemId": f"by-hand-{line}", "lineItemId": line, "sku": f"DR-{line}", "title": f"Item {line}",
+             "quantity": quantity, "lineItemCost": {"value": f"{pence / 100:.2f}", "currency": "GBP"}}
+            for line, pence, quantity in by_hand]
         return order
 
     async def ledger(self, item):

@@ -88,11 +88,13 @@ from .auth import AuthenticatedUser, require_user
 from .channel_alerts import (
     EBAY_REFUND_NEEDS_REVIEW,
     EBAY_REFUND_NOT_RECORDED,
+    dismissed_channel_alert_metadata,
     resolve_channel_alert_in_transaction,
     upsert_channel_alert_in_transaction,
 )
 from .db import user_connection
-from .ebay_fees import alert_after_reversal, ebay_refund_state, fee_value_minor, reverse_fee_after_refund
+from .ebay_fees import (alert_after_reversal, ebay_refund_state, fee_value_minor, recorded_fee_share,
+                        reverse_fee_after_refund)
 from .finance import allocate_minor
 from .funds_release import release_keys
 from .settings import get_settings
@@ -120,6 +122,7 @@ class EbayRefunds:
     line_refunded_minor: dict[str, int] = field(default_factory=dict)  # lineItems[].refunds by lineItemId
     pending: bool = False           # a refund eBay is still processing
     problem: str | None = None      # unusable data: nothing is recorded, the founder is asked
+    line_ids: frozenset[str] = frozenset()  # every line on eBay's order, recorded by Drop Rate or not
 
     @property
     def any(self) -> bool:
@@ -164,10 +167,13 @@ def read_ebay_refunds(order: Any) -> EbayRefunds:
             continue
         order_total += minor
     lines: dict[str, int] = {}
+    line_ids: set[str] = set()
     for line in order.get("lineItems") or []:
         if not isinstance(line, dict):
             continue
         line_id = str(line.get("lineItemId") or "").strip()
+        if line_id:
+            line_ids.add(line_id)
         for refund in line.get("refunds") or []:
             minor = _gbp_minor(refund.get("amount")) if isinstance(refund, dict) else None
             if not line_id or minor is None:
@@ -176,7 +182,7 @@ def read_ebay_refunds(order: Any) -> EbayRefunds:
             lines[line_id] = lines.get(line_id, 0) + minor
     if state == "NONE" and (order_total or lines):
         state = "PARTIAL"
-    return EbayRefunds(state, cancelled, order_total, lines, pending, problem)
+    return EbayRefunds(state, cancelled, order_total, lines, pending, problem, frozenset(line_ids))
 
 
 # --------------------------------------------------------------------------- planning (pure)
@@ -207,6 +213,9 @@ class Plan:
     writes: list[Write]
     hold_reason: str | None
     unattributed_minor: int = 0
+    # The hold is about a refund that may belong to an item Drop Rate did not
+    # record, so the founder can say so by dismissing it.
+    may_be_elsewhere: bool = False
 
 
 def _split(line: Line, amount: int) -> tuple[int, int] | None:
@@ -233,7 +242,10 @@ def plan_ebay_refunds(ebay_order_id: str, lines: list[Line], refunds: EbayRefund
                      for line in lines if line.remaining_minor > 0], None)
 
     by_ebay_line = {line.ebay_line_item_id: line for line in lines if line.ebay_line_item_id}
-    if any(line_id not in by_ebay_line for line_id in refunds.line_refunded_minor):
+    # Items on the same eBay order that Drop Rate does not manage (listed on eBay
+    # by hand). A refund eBay names against one of them is not ours to record.
+    others = refunds.line_ids - set(by_ebay_line)
+    if any(line_id not in by_ebay_line and line_id not in others for line_id in refunds.line_refunded_minor):
         return Plan([], "eBay put a refund against a line Drop Rate did not record")
     order_total = refunds.order_refunded_minor
     line_total = sum(refunds.line_refunded_minor.values())
@@ -244,7 +256,8 @@ def plan_ebay_refunds(ebay_order_id: str, lines: list[Line], refunds: EbayRefund
     # either reading), the rest is held for the founder.
     totals_disagree = order_total > 0 and line_total > 0 and order_total != line_total
     # The least eBay can mean on either reading.
-    ebay_total = max(order_total, line_total)
+    ebay_total = max(order_total, line_total) - sum(
+        minor for line_id, minor in refunds.line_refunded_minor.items() if line_id in others)
     recorded = {line.order_item_id: int(recorded_minor.get(line.order_item_id, 0)) for line in lines}
     over = f"Drop Rate has recorded more refund on this order than eBay shows ({ebay_total / 100:.2f})"
     if sum(recorded.values()) > ebay_total:
@@ -252,6 +265,8 @@ def plan_ebay_refunds(ebay_order_id: str, lines: list[Line], refunds: EbayRefund
     writes: list[Write] = []
     remaining = {line.order_item_id: line for line in lines}
     for line_id, total in sorted(refunds.line_refunded_minor.items()):
+        if line_id in others:
+            continue
         line = remaining[by_ebay_line[line_id].order_item_id]
         delta = total - recorded[line.order_item_id]
         if delta <= 0:
@@ -272,11 +287,16 @@ def plan_ebay_refunds(ebay_order_id: str, lines: list[Line], refunds: EbayRefund
 
     unattributed = ebay_total - sum(recorded.values())
     hold: str | None = None
+    may_be_elsewhere = False
     if totals_disagree:
         hold = (f"eBay's order refunds ({order_total / 100:.2f}) and card refunds ({line_total / 100:.2f}) "
                 "do not agree")
     elif unattributed > 0:
-        if len(lines) == 1:
+        if others:
+            hold = (f"eBay refunded {unattributed / 100:.2f} without saying which item, and this order also has "
+                    "items Drop Rate does not manage. If the refund was for one of those, dismiss this")
+            may_be_elsewhere = True
+        elif len(lines) == 1:
             line = remaining[lines[0].order_item_id]
             split = _split(line, unattributed)
             if split is None:
@@ -287,9 +307,9 @@ def plan_ebay_refunds(ebay_order_id: str, lines: list[Line], refunds: EbayRefund
             hold = f"eBay refunded {unattributed / 100:.2f} without saying which card"
     if hold is None and refunds.pending:
         hold = "eBay shows a refund that is still being processed"
-    if hold is None and refunds.state == "PARTIAL" and ebay_total == 0:
+    if hold is None and refunds.state == "PARTIAL" and order_total == 0 and line_total == 0:
         hold = "eBay shows a part refund without an amount"
-    return Plan(writes, hold, max(unattributed, 0))
+    return Plan(writes, hold, max(unattributed, 0), may_be_elsewhere)
 
 
 # --------------------------------------------------------------------------- writing (caller's transaction)
@@ -453,6 +473,8 @@ def _kept_fee_shares(rows: list[Any], ebay_order: Any, refunds: EbayRefunds) -> 
 
     recorded = sum(int(row["fee_minor"]) for row in rows)
     ebay_now = fee_value_minor(ebay_order) if refunds.state == "FULL" else None
+    if ebay_now is not None:
+        ebay_now = recorded_fee_share(ebay_now, ebay_order, {str(row["ebay_line_item_id"] or "") for row in rows})
     if ebay_now is None or ebay_now >= recorded:
         return [None] * len(rows)
     return list(allocate_minor(ebay_now, [max(int(row["fee_minor"]), 0) for row in rows]))
@@ -520,10 +542,20 @@ async def apply_ebay_refunds(connection: Any, *, order_id: UUID, ebay_order: Any
     await _flag_if_negative(connection, ebay_order_id, base["writes"])
 
     # The hold is written (or lifted) with the refunds, so it can never be lost.
-    if plan.hold_reason:
+    hold_reason = plan.hold_reason
+    ebay_refunded = max(refunds.order_refunded_minor, sum(refunds.line_refunded_minor.values()))
+    if hold_reason and plan.may_be_elsewhere:
+        # Dismissed means "that refund was for an item Drop Rate does not manage".
+        # It stands only while eBay and Drop Rate show the same amounts.
+        dismissed = await dismissed_channel_alert_metadata(connection, EBAY_REFUND_NEEDS_REVIEW, ebay_order_id)
+        if dismissed is not None and (dismissed.get("reason"), dismissed.get("unattributed_minor"),
+                                      dismissed.get("ebay_refunded_minor")) == (
+                hold_reason, plan.unattributed_minor, ebay_refunded) and not refunds.pending:
+            hold_reason = None
+    if hold_reason:
         await upsert_channel_alert_in_transaction(connection, EBAY_REFUND_NEEDS_REVIEW, ebay_order_id, metadata={
-            "order_id": str(order_id), "reason": plan.hold_reason, "unattributed_minor": plan.unattributed_minor,
-            "ebay_refunded_minor": max(refunds.order_refunded_minor, sum(refunds.line_refunded_minor.values())),
+            "order_id": str(order_id), "reason": hold_reason, "unattributed_minor": plan.unattributed_minor,
+            "ebay_refunded_minor": ebay_refunded,
             "ebay_order_refunds_minor": refunds.order_refunded_minor,
             "ebay_line_refunds_minor": sum(refunds.line_refunded_minor.values()),
             "drop_rate_refunded_minor": sum(recorded.values()),
@@ -535,8 +567,8 @@ async def apply_ebay_refunds(connection: Any, *, order_id: UUID, ebay_order: Any
     # Drop Rate now has eBay's refund (or a founder hold instead of the bare alert).
     await resolve_channel_alert_in_transaction(connection, EBAY_REFUND_NOT_RECORDED, ebay_order_id, actor_user_id)
 
-    if plan.hold_reason:
-        status, reason = "NEEDS_REVIEW", plan.hold_reason
+    if hold_reason:
+        status, reason = "NEEDS_REVIEW", hold_reason
     elif base["writes"]:
         status, reason = "RECORDED", "eBay's refund recorded"
     else:
