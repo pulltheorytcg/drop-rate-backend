@@ -585,9 +585,10 @@ async def main():
         assert (await sync(unsure))["status"] == "NEEDS_REVIEW" and await refunded(unsure.items[0]) == 0
         await funds_release.release_due_funds(pool, admin)
         assert not await released(unsure.items[0])
-        await as_admin("update tcg.action_required_items set status='DISMISSED',version=version+1 "
-                       "where code=$1 and metadata->>'order_id'=$2",
-                       channel_alerts.EBAY_REFUND_NEEDS_REVIEW, str(unsure.order))
+        # What the founder's Dismiss button writes (action_required.action_required_decision).
+        await as_admin("update tcg.action_required_items set status='DISMISSED',resolved_at=clock_timestamp(),"
+                       "resolved_by_user_id=$3,version=version+1 where code=$1 and metadata->>'order_id'=$2",
+                       channel_alerts.EBAY_REFUND_NEEDS_REVIEW, str(unsure.order), admin)
         for _ in range(2):  # the dismissal stands on every later read
             assert (await sync(unsure))["status"] == "ALREADY_RECORDED"
         assert not await open_alerts(channel_alerts.EBAY_REFUND_NEEDS_REVIEW, unsure.order)
