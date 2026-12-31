@@ -33,7 +33,7 @@ from .channel_alerts import (
     raise_channel_alert,
 )
 from .db import user_connection
-from .ebay_fees import record_fee_after_notification
+from .ebay_fees import line_paid_amount, record_fee_after_notification
 from .ebay_refunds import record_refunds_after_notification
 from .ebay_sell_client import EbaySellApiError, EbaySellClient
 from .ebay_fulfillment import (
@@ -1501,7 +1501,7 @@ def _order_line_rows(order: dict[str, Any], *, single_unit: bool = True) -> list
         ).strip()
         line_item_id = str(line.get("lineItemId") or "").strip()
         quantity = int(line.get("quantity") or 0)
-        money = line.get("lineItemCost")
+        money = line_paid_amount(line)
         if not listing_id or not line_item_id or quantity < 1 or not isinstance(money, dict):
             raise ValueError("eBay order line is missing its listing, line, quantity or price")
         if single_unit and quantity != 1:
@@ -1513,6 +1513,20 @@ def _order_line_rows(order: dict[str, Any], *, single_unit: bool = True) -> list
             "sale_price_minor": _parse_money_minor(money.get("value"), money.get("currency")),
         })
     return rows
+
+
+def _order_postage_minor(pricing: Any) -> int:
+    """Postage the buyer paid. ``deliveryCost`` is before eBay's (negative) ``deliveryDiscount``."""
+
+    if not isinstance(pricing, dict) or not isinstance(pricing.get("deliveryCost"), dict):
+        return 0
+    delivery = pricing["deliveryCost"]
+    postage = _parse_money_minor(delivery.get("value"), delivery.get("currency"))
+    discount = pricing.get("deliveryDiscount")
+    if isinstance(discount, dict) and discount.get("value") not in (None, ""):
+        amount = str(discount["value"]).strip().removeprefix("-")
+        postage -= _parse_money_minor(amount, discount.get("currency"))
+    return max(postage, 0)
 
 
 def _allocate_minor(total: int, weights: list[int]) -> list[int]:
@@ -1599,11 +1613,7 @@ async def _record_ebay_order(pool: Any, order: dict[str, Any]) -> dict[str, Any]
         raise ValueError("eBay order response is missing orderId")
     lines = _order_line_rows(order, single_unit=False)
     pricing = order.get("pricingSummary")
-    delivery = pricing.get("deliveryCost") if isinstance(pricing, dict) else None
-    shipping_total = (
-        _parse_money_minor(delivery.get("value"), delivery.get("currency"))
-        if isinstance(delivery, dict) else 0
-    )
+    shipping_total = _order_postage_minor(pricing)
     shipping_allocations = _allocate_minor(
         shipping_total, [line["sale_price_minor"] for line in lines]
     )
